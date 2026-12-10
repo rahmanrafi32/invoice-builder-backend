@@ -502,6 +502,8 @@ npm run build
 
 ## 🚢 Deployment
 
+> **Azure VM (Node + systemd + Nginx, no Docker):** see [DEPLOYMENT.md](DEPLOYMENT.md). After the one-time setup, every push to `master` is tested and built in GitHub Actions and deployed to the VM; roll back with `current/scripts/release.sh rollback` on the VM.
+
 ### Preparing for Production
 
 1. **Update environment variables** in `.env`

@@ -1,60 +1,140 @@
-name: Deploy Invoice Builder to Azure
+name: Deploy to Azure VM
+
+# Build once in CI, ship the finished release to the VM, switch to it there.
+# Nothing is built on the server. See DEPLOYMENT.md.
 
 on:
   push:
     branches:
       - master
+  workflow_dispatch: # Actions tab -> "Deploy to Azure VM" -> Run workflow (redeploy a branch)
 
 concurrency:
   group: deploy-production
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
-  build-and-deploy:
+  verify:
+    name: Lint, type-check and test
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: 'npm'
 
-      - name: Install dependencies
-        run: npm ci
+      - run: npm ci
+      - run: npm run lint:check
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:e2e
 
-      - name: Lint
-        run: npm run lint:check
-
-      - name: Type check
-        run: npm run typecheck
-
-      - name: Unit tests
-        run: npm test
-
-      - name: E2E tests
-        run: npm run test:e2e
-
-      - name: Build
-        run: npm run build
-
-      # Runs the compiled migrations against the primary database before the new code ships.
-      - name: Run migrations
-        run: npm run migration:run:prod
+  # Runs migrations (up/down/up) and the API against a real PostgreSQL.
+  integration:
+    name: Integration tests (PostgreSQL)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
         env:
-          DATABASE_URL_MASTER: ${{ secrets.DATABASE_URL_MASTER }}
-          NODE_ENV: production
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: invoice_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Login to Azure
-        uses: azure/login@v2
+      - uses: actions/setup-node@v4
         with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
+          node-version: '22'
+          cache: 'npm'
 
-      - name: Deploy to Azure
-        uses: azure/webapps-deploy@v3
+      - run: npm ci
+      - run: npm run test:integration
+        env:
+          TEST_DB_HOST: localhost
+          TEST_DB_PORT: 5432
+          TEST_DB_USERNAME: postgres
+          TEST_DB_PASSWORD: postgres
+          TEST_DB_NAME: invoice_test
+
+  build:
+    name: Build release
+    needs: [verify, integration]
+    # Same OS as the VM (Ubuntu 24.04), so native modules such as bcrypt match.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
         with:
-          app-name: invoice-builder-backend
-          package: .
+          node-version: '22'
+          cache: 'npm'
+
+      - run: npm ci
+      - run: npm run build
+
+      - name: Keep only production dependencies
+        run: npm prune --omit=dev
+
+      - name: Package release
+        run: tar -czf release.tgz dist node_modules package.json package-lock.json scripts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release.tgz
+          retention-days: 30
+
+  deploy:
+    name: Deploy to VM
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      VM_HOST: ${{ secrets.VM_HOST }}
+      VM_USER: ${{ secrets.VM_USER }}
+      APP_DIR: invoice-builder-backend # relative to the VM user's home folder
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+
+      - name: Set up SSH
+        env:
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+          VM_KNOWN_HOSTS: ${{ secrets.VM_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$VM_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Upload and activate release
+        run: |
+          release="$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}"
+          echo "Release: $release"
+          ssh_opts=(-i ~/.ssh/id_deploy -o BatchMode=yes)
+
+          scp "${ssh_opts[@]}" release.tgz "$VM_USER@$VM_HOST:$APP_DIR/releases/$release.tgz"
+
+          ssh "${ssh_opts[@]}" "$VM_USER@$VM_HOST" bash -s -- "$APP_DIR" "$release" <<'EOF'
+          set -euo pipefail
+          dir="$HOME/$1/releases/$2"
+          mkdir "$dir"
+          tar -xzf "$dir.tgz" -C "$dir"
+          rm -f "$dir.tgz"
+          bash "$dir/scripts/release.sh" activate "$dir"
+          EOF

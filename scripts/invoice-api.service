@@ -1,0 +1,43 @@
+# systemd unit for the Invoice Builder API. See DEPLOYMENT.md.
+#
+# Installed and kept up to date by `scripts/release.sh activate` on every deploy,
+# which fills in __USER__ (the VM user) and __APP_ROOT__ (~/invoice-builder-backend).
+# Edit this file in the repo, never in /etc/systemd/system: the next deploy overwrites it.
+
+[Unit]
+Description=Invoice Builder API (NestJS)
+After=network-online.target postgresql.service
+Wants=network-online.target
+# Give up restarting if it crashes 5 times within 60s.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=__USER__
+# `current` points at the live release; systemd follows it on every (re)start.
+WorkingDirectory=__APP_ROOT__/current
+# The app loads .env from WorkingDirectory by itself (@nestjs/config).
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node dist/main.js
+
+# Restart after a crash.
+Restart=always
+RestartSec=3
+
+# Stopping sends SIGTERM; the app shuts down gracefully (enableShutdownHooks).
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+# Logs go to journald: journalctl -u invoice-api -f
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=invoice-api
+
+# Basic hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

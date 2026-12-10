@@ -160,14 +160,17 @@ npm install
 
 ```bash
 # Ensure Docker and Docker Compose are installed
-docker-compose up -d
+cp .env.example .env   # then set DB_PASSWORD and DB_REPLICATION_PASSWORD
+docker compose up -d
 ```
 
-This will start:
-- PostgreSQL Master (port 5432)
-- PostgreSQL Replica (port 5433)
-- Prometheus (monitoring)
-- Grafana (visualization)
+This starts, bound to `127.0.0.1` only:
+- PostgreSQL 16 primary (`DB_PORT`, default 5432)
+- PostgreSQL 16 streaming read replica (`DB_SLAVE_PORT`, default 5433)
+
+Credentials come from `.env`; the database config lives in `postgres/`. Init scripts
+run only on a fresh volume, so after changing DB credentials run `docker compose down -v`
+(this deletes local data).
 
 ---
 

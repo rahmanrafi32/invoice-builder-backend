@@ -1,37 +1,53 @@
 services:
   postgres:
-    image: postgres:16
+    image: postgres:16-alpine
     container_name: invoice_postgres
     restart: always
     environment:
-      POSTGRES_USER: admin
-      POSTGRES_PASSWORD: invoice@pass
-      POSTGRES_DB: invoice_db
+      POSTGRES_USER: ${DB_USERNAME:?set DB_USERNAME in .env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_DB: ${DB_NAME:?set DB_NAME in .env}
+      REPLICATION_USER: ${DB_REPLICATION_USER:-replicator}
+      REPLICATION_PASSWORD: ${DB_REPLICATION_PASSWORD:?set DB_REPLICATION_PASSWORD in .env}
+      REPLICATION_SLOT: replica_slot
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./master.conf:/etc/postgresql/postgresql.conf
+      - ./postgres/master/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./postgres/master/pg_hba.conf:/etc/postgres-config/pg_hba.conf:ro
+      - ./postgres/master/init-replication.sh:/docker-entrypoint-initdb.d/init-replication.sh:ro
     command: postgres -c config_file=/etc/postgresql/postgresql.conf
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     networks:
       - pg_net
 
   postgres_slave:
-    image: postgres:16
+    image: postgres:16-alpine
     container_name: invoice_postgres_slave
     restart: always
+    user: postgres
+    entrypoint: ["bash", "/replica.sh"]
     environment:
-      POSTGRES_USER: admin
-      POSTGRES_PASSWORD: invoice@pass
-      POSTGRES_DB: invoice_db
+      PRIMARY_HOST: postgres
+      PRIMARY_PORT: 5432
+      REPLICATION_USER: ${DB_REPLICATION_USER:-replicator}
+      REPLICATION_PASSWORD: ${DB_REPLICATION_PASSWORD:?set DB_REPLICATION_PASSWORD in .env}
+      REPLICATION_SLOT: replica_slot
     ports:
-      - "5433:5432"
+      - "127.0.0.1:${DB_SLAVE_PORT:-5433}:5432"
     volumes:
       - postgres_slave_data:/var/lib/postgresql/data
+      - ./postgres/replica/replica.sh:/replica.sh:ro
     networks:
       - pg_net
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
 
 volumes:
   postgres_data:

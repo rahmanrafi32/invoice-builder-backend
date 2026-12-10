@@ -197,12 +197,28 @@ export class InvoicesService {
     return `${prefix}-${invoice.invoiceNumber}_${invoice.month}_${invoice.id}`;
   }
 
+  /** Name the PDF is saved under, e.g. `inv_December_2026.pdf`. */
+  private pdfSaveName(invoice: Invoice): string | undefined {
+    const [year, month] = invoice.month.split('-').map(Number);
+    if (!Number.isInteger(year) || !(month >= 1 && month <= 12)) {
+      return undefined; // unexpected stored value: keep Cloudinary's default
+    }
+    const monthName = new Date(Date.UTC(year, month - 1)).toLocaleString(
+      'en-US',
+      { month: 'long', timeZone: 'UTC' },
+    );
+    return `inv_${monthName}_${year}.pdf`;
+  }
+
   private toResponse(invoice: Invoice): InvoiceResponseDto {
     const links = invoice.pdfPath
-      ? this.cloudinaryService.getFileLinks({
-          publicId: invoice.pdfPath,
-          deliveryType: invoice.pdfDeliveryType,
-        })
+      ? this.cloudinaryService.getFileLinks(
+          {
+            publicId: invoice.pdfPath,
+            deliveryType: invoice.pdfDeliveryType,
+          },
+          this.pdfSaveName(invoice),
+        )
       : null;
     const { taxAmount, totalAmount } = calculateInvoiceTotals(
       invoice.amount,

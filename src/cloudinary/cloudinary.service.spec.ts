@@ -12,10 +12,12 @@ describe('CloudinaryService', () => {
   const rename = jest.fn();
   const resource = jest.fn();
   const url = jest.fn((id: string) => `https://cdn/${id}`);
-  const privateDownloadUrl = jest.fn(
-    (id: string, _format: string, opts: { attachment: boolean }) =>
-      `https://api/download/${id}?attachment=${opts.attachment}`,
-  );
+  const signRequest = jest.fn((params: Record<string, unknown>) => ({
+    ...params,
+    api_key: 'key',
+    signature: 'sig',
+  }));
+  const apiUrl = jest.fn(() => 'https://api/raw/download');
   const uploadResults: Parameters<UploadCallback>[] = [];
   const uploadStream = jest.fn(
     (_options: unknown, callback: UploadCallback) => ({
@@ -26,7 +28,7 @@ describe('CloudinaryService', () => {
   const client = {
     uploader: { destroy, rename, upload_stream: uploadStream },
     api: { resource },
-    utils: { private_download_url: privateDownloadUrl },
+    utils: { sign_request: signRequest, api_url: apiUrl },
     url,
   } as unknown as CloudinaryClient;
   const config = {
@@ -104,19 +106,41 @@ describe('CloudinaryService', () => {
         deliveryType: 'authenticated',
       });
 
-      expect(links.previewUrl).toBe(
-        'https://api/download/invoices/a.pdf?attachment=false',
+      const preview = new URL(links.previewUrl);
+      const download = new URL(links.downloadUrl);
+      expect(preview.origin + preview.pathname).toBe(
+        'https://api/raw/download',
       );
-      expect(links.downloadUrl).toBe(
-        'https://api/download/invoices/a.pdf?attachment=true',
-      );
+      expect(preview.searchParams.get('public_id')).toBe('invoices/a.pdf');
+      expect(preview.searchParams.get('type')).toBe('authenticated');
+      expect(preview.searchParams.get('signature')).toBe('sig');
+      expect(preview.searchParams.has('attachment')).toBe(false);
+      expect(download.searchParams.get('attachment')).toBe('true');
+      expect(download.searchParams.has('target_filename')).toBe(false);
+      expect(apiUrl).toHaveBeenCalledWith('download', { resource_type: 'raw' });
+
       const ttlMs = links.expiresAt!.getTime() - before;
       expect(ttlMs).toBeGreaterThan(590_000);
       expect(ttlMs).toBeLessThanOrEqual(600_000);
-      expect(privateDownloadUrl.mock.calls[0][2]).toMatchObject({
-        resource_type: 'raw',
-        type: 'authenticated',
-      });
+      expect(preview.searchParams.get('expires_at')).toBe(
+        String(links.expiresAt!.getTime() / 1000),
+      );
+    });
+
+    it('signs the file name into both links', () => {
+      const links = service.getFileLinks(
+        { publicId: 'invoices/a.pdf', deliveryType: 'authenticated' },
+        'inv_December_2026.pdf',
+      );
+
+      for (const link of [links.previewUrl, links.downloadUrl]) {
+        expect(new URL(link).searchParams.get('target_filename')).toBe(
+          'inv_December_2026.pdf',
+        );
+      }
+      expect(new URL(links.previewUrl).searchParams.has('attachment')).toBe(
+        false,
+      );
     });
 
     it('keeps public links for legacy files (no expiry)', () => {

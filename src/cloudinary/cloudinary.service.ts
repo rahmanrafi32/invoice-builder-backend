@@ -66,8 +66,15 @@ export class CloudinaryService {
     });
   }
 
-  /** Short-lived signed links for preview (inline) and download (attachment). */
-  getFileLinks({ publicId, deliveryType }: StoredFile): FileLinks {
+  /**
+   * Short-lived signed links for preview (inline) and download (attachment).
+   * `fileName` is the name browsers save the file under, from either link; it
+   * applies to private files only (legacy public links keep their own name).
+   */
+  getFileLinks(
+    { publicId, deliveryType }: StoredFile,
+    fileName?: string,
+  ): FileLinks {
     const id = this.resolvePublicId(publicId);
 
     if (deliveryType === 'upload') {
@@ -87,17 +94,16 @@ export class CloudinaryService {
 
     const expiresAtSeconds =
       Math.floor(Date.now() / 1000) + this.linkTtlSeconds;
-    const sign = (attachment: boolean) =>
-      this.cloudinary.utils.private_download_url(id, '', {
-        resource_type: RAW,
-        type: 'authenticated',
-        expires_at: expiresAtSeconds,
-        attachment,
-      });
 
     return {
-      previewUrl: sign(false),
-      downloadUrl: sign(true),
+      previewUrl: this.signedDownloadUrl(id, expiresAtSeconds, {
+        attachment: false,
+        fileName,
+      }),
+      downloadUrl: this.signedDownloadUrl(id, expiresAtSeconds, {
+        attachment: true,
+        fileName,
+      }),
       expiresAt: new Date(expiresAtSeconds * 1000),
     };
   }
@@ -146,6 +152,31 @@ export class CloudinaryService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Signed link to Cloudinary's download API for a private file. `attachment`
+   * forces a download instead of inline display. `fileName` is sent as
+   * `target_filename` (without it Cloudinary names every file "file.pdf"); the
+   * SDK's `private_download_url` helper cannot send it, hence the manual signing.
+   */
+  private signedDownloadUrl(
+    publicId: string,
+    expiresAt: number,
+    { attachment, fileName }: { attachment: boolean; fileName?: string },
+  ): string {
+    const params = this.cloudinary.utils.sign_request({
+      timestamp: Math.floor(Date.now() / 1000),
+      public_id: publicId,
+      type: 'authenticated',
+      expires_at: expiresAt,
+      ...(attachment && { attachment: true }),
+      ...(fileName && { target_filename: fileName }),
+    });
+    const query = new URLSearchParams(
+      Object.entries(params).map(([key, value]) => [key, String(value)]),
+    );
+    return `${this.cloudinary.utils.api_url('download', { resource_type: RAW })}?${query.toString()}`;
   }
 
   private uploadOnce(

@@ -106,6 +106,10 @@ describe('InvoicesService', () => {
         pdfDownloadUrl: 'https://signed/invoices/INV-42.pdf?attachment=true',
         pdfUrlExpiresAt: expiresAt,
       });
+      expect(cloudinary.getFileLinks).toHaveBeenCalledWith(
+        { publicId: 'invoices/INV-42.pdf', deliveryType: 'authenticated' },
+        'inv_April_2025.pdf',
+      );
       expect(result).not.toHaveProperty('pdfDeliveryType');
       expect(result).not.toHaveProperty('user');
       expect(invoicesRepository.update).toHaveBeenCalledWith('inv-1', {

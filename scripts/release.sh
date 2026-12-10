@@ -50,6 +50,13 @@ activate() {
 
   echo "==> Activating $(basename "$new")"
   ln -sfn "$APP_ROOT/.env" "$new/.env"
+
+  # Native modules (bcrypt) only load if the release was built for this CPU and OS.
+  # Checked before anything changes, so a mismatched build never replaces the live release.
+  echo "==> Checking native modules load on $(uname -m)"
+  (cd "$new" && node -e "require('bcrypt')") \
+    || fail "bcrypt does not load on this VM ($(uname -m)): the CI build machine does not match it (see runs-on in deployment.yml)"
+
   install_service "$new"
 
   # A failed migration stops here, before anything is switched: the live release keeps running.
@@ -128,6 +135,8 @@ switch_to() {
 
 restart_and_check() {
   echo "==> Restarting $SERVICE"
+  # Clear systemd's "start request repeated too quickly" lock left by an earlier crash loop.
+  sudo systemctl reset-failed "$SERVICE" 2>/dev/null || true
   sudo systemctl restart "$SERVICE" || true
   echo "==> Health check ($HEALTH_URL)"
   for _ in $(seq 1 30); do

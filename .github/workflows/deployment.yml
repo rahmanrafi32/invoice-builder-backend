@@ -73,8 +73,10 @@ jobs:
   build:
     name: Build release
     needs: [verify, integration]
-    # Same OS as the VM (Ubuntu 24.04), so native modules such as bcrypt match.
-    runs-on: ubuntu-24.04
+    # Must match the VM exactly: Ubuntu 24.04 on ARM64 (aarch64). Native modules
+    # such as bcrypt are installed for the build machine's CPU, and an x86-64
+    # binary cannot load on the ARM VM. Change this if the VM's CPU type changes.
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
 
@@ -126,7 +128,8 @@ jobs:
         run: |
           release="$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}"
           echo "Release: $release"
-          ssh_opts=(-i ~/.ssh/id_deploy -o BatchMode=yes)
+          # Retry the connection: the VM occasionally times out on the first attempt.
+          ssh_opts=(-i ~/.ssh/id_deploy -o BatchMode=yes -o ConnectTimeout=20 -o ConnectionAttempts=3 -o ServerAliveInterval=15)
 
           scp "${ssh_opts[@]}" release.tgz "$VM_USER@$VM_HOST:$APP_DIR/releases/$release.tgz"
 

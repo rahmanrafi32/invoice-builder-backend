@@ -19,6 +19,14 @@ export interface StoredFile {
   deliveryType: DeliveryType;
 }
 
+export interface UploadOptions {
+  /** public_id within the folder, without extension. */
+  fileName: string;
+  folder: string;
+  /** File extension, e.g. `pdf`; Cloudinary appends it to the public_id. */
+  format: string;
+}
+
 export interface FileLinks {
   previewUrl: string;
   downloadUrl: string;
@@ -55,15 +63,29 @@ export class CloudinaryService {
     fileName: string,
     folder = 'invoices',
   ): Promise<StoredFile> {
-    return withRetry(() => this.uploadOnce(buffer, fileName, folder), {
-      attempts: UPLOAD_ATTEMPTS,
-      baseDelayMs: RETRY_BASE_DELAY_MS,
-      isRetryable: (error) => this.isTransient(error),
-      onRetry: (error, attempt) =>
-        this.logger.warn(
-          `Upload of ${fileName} failed (attempt ${attempt}/${UPLOAD_ATTEMPTS}), retrying: ${String(error)}`,
-        ),
-    });
+    return this.uploadFile(buffer, { fileName, folder, format: 'pdf' });
+  }
+
+  /**
+   * Uploads any file as a private raw file, stored as `<folder>/<fileName>.<format>`,
+   * with the same retries as `uploadPdf`.
+   */
+  uploadFile(
+    buffer: Buffer,
+    { fileName, folder, format }: UploadOptions,
+  ): Promise<StoredFile> {
+    return withRetry(
+      () => this.uploadOnce(buffer, { fileName, folder, format }),
+      {
+        attempts: UPLOAD_ATTEMPTS,
+        baseDelayMs: RETRY_BASE_DELAY_MS,
+        isRetryable: (error) => this.isTransient(error),
+        onRetry: (error, attempt) =>
+          this.logger.warn(
+            `Upload of ${fileName} failed (attempt ${attempt}/${UPLOAD_ATTEMPTS}), retrying: ${String(error)}`,
+          ),
+      },
+    );
   }
 
   /**
@@ -181,8 +203,7 @@ export class CloudinaryService {
 
   private uploadOnce(
     buffer: Buffer,
-    fileName: string,
-    folder: string,
+    { fileName, folder, format }: UploadOptions,
   ): Promise<StoredFile> {
     return new Promise((resolve, reject) => {
       const stream = this.cloudinary.uploader.upload_stream(
@@ -191,7 +212,7 @@ export class CloudinaryService {
           type: 'authenticated',
           folder,
           public_id: fileName,
-          format: 'pdf',
+          format,
           overwrite: false,
           timeout: this.uploadTimeoutMs,
         },

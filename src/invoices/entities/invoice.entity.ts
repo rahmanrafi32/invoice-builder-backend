@@ -98,6 +98,19 @@ export class Invoice {
   @Column({ type: 'varchar', length: 20, default: 'authenticated' })
   pdfDeliveryType: DeliveryType;
 
+  /** When the invoice was marked as paid; null while unpaid. */
+  @Column({ type: 'timestamptz', nullable: true })
+  paidAt: Date | null;
+
+  /**
+   * Cloudinary public_id of the payment advice uploaded when marking the
+   * invoice as paid (optional; always a private `authenticated` file).
+   */
+  @ApiHideProperty()
+  @Exclude()
+  @Column({ type: 'varchar', nullable: true })
+  paymentAdvicePath: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

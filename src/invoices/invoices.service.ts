@@ -1,8 +1,10 @@
 import {
+  ConflictException,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
@@ -25,6 +27,11 @@ import { User } from '../users/entities/user.entity';
 import { PaginatedResponseDto } from '../common/dto/paginated-response.dto';
 import { MessageResponseDto } from '../common/dto/message-response.dto';
 import { escapeLike } from '../common/utils/sql.utils';
+import {
+  detectPaymentAdviceFormat,
+  PAYMENT_ADVICE_FOLDER,
+  type UploadedFileData,
+} from './payment-advice';
 
 @Injectable()
 export class InvoicesService {
@@ -162,23 +169,140 @@ export class InvoicesService {
     const invoice = await this.findEntity(userId, id);
     await this.invoicesRepository.delete(invoice.id);
 
+    // Best effort: the invoice is already gone; an orphaned file is only logged.
     if (invoice.pdfPath) {
-      // Best effort: the invoice is already gone; an orphaned file is only logged.
-      await this.cloudinaryService
-        .deleteFile({
-          publicId: invoice.pdfPath,
-          deliveryType: invoice.pdfDeliveryType,
-        })
-        .catch((error: unknown) =>
-          this.logger.warn(
-            `Could not delete PDF ${invoice.pdfPath} for invoice ${invoice.id}: ${String(error)}`,
-          ),
-        );
+      await this.deleteFileQuietly(
+        { publicId: invoice.pdfPath, deliveryType: invoice.pdfDeliveryType },
+        `PDF of invoice ${invoice.id}`,
+      );
+    }
+    if (invoice.paymentAdvicePath) {
+      await this.deleteFileQuietly(
+        { publicId: invoice.paymentAdvicePath, deliveryType: 'authenticated' },
+        `payment advice of invoice ${invoice.id}`,
+      );
     }
 
     return {
       message: `Invoice #${invoice.invoiceNumber} deleted successfully`,
     };
+  }
+
+  /**
+   * Marks the invoice as paid now, storing the optional payment advice (PDF,
+   * JPEG, PNG or WebP) as a private file. 409 if it is already paid.
+   */
+  async markPaid(
+    userId: string,
+    id: string,
+    paymentAdvice?: UploadedFileData,
+  ): Promise<InvoiceResponseDto> {
+    const invoice = await this.findEntity(userId, id);
+    if (invoice.paidAt) {
+      throw new ConflictException('Invoice is already marked as paid');
+    }
+
+    let stored: StoredFile | undefined;
+    if (paymentAdvice) {
+      const format = detectPaymentAdviceFormat(paymentAdvice.buffer);
+      if (!format) {
+        throw new UnsupportedMediaTypeException(
+          'Payment advice must be a PDF, JPEG, PNG or WebP file',
+        );
+      }
+      try {
+        stored = await this.cloudinaryService.uploadFile(paymentAdvice.buffer, {
+          fileName: `${invoice.id}_${Date.now()}`,
+          folder: PAYMENT_ADVICE_FOLDER,
+          format,
+        });
+      } catch (error) {
+        this.logger.error(
+          `Payment advice upload failed for invoice ${invoice.id}`,
+          error instanceof Error ? error.stack : String(error),
+        );
+        throw new InternalServerErrorException(
+          'Failed to upload the payment advice',
+        );
+      }
+    }
+
+    const paidAt = new Date();
+    // Conditional on the primary: a concurrent request may have won the race
+    // (the check above read the replica).
+    const { affected } = await this.invoicesRepository
+      .createQueryBuilder()
+      .update(Invoice)
+      .set({ paidAt, paymentAdvicePath: stored?.publicId ?? null })
+      .where('id = :id AND "userId" = :userId AND "paidAt" IS NULL', {
+        id: invoice.id,
+        userId,
+      })
+      .execute();
+    if (!affected) {
+      if (stored) {
+        await this.deleteFileQuietly(
+          stored,
+          `payment advice ${stored.publicId}`,
+        );
+      }
+      throw new ConflictException('Invoice is already marked as paid');
+    }
+
+    // Built from in-memory state: re-reading could hit a lagging read replica.
+    invoice.paidAt = paidAt;
+    invoice.paymentAdvicePath = stored?.publicId ?? null;
+    return this.toResponse(invoice);
+  }
+
+  /** Undoes `markPaid`: clears the payment date and deletes the payment advice. */
+  async markUnpaid(userId: string, id: string): Promise<InvoiceResponseDto> {
+    const invoice = await this.findEntity(userId, id);
+
+    // Locked on the primary, so the advice path read is the one being cleared.
+    const advicePath = await this.dataSource.transaction(async (manager) => {
+      const repository = manager.getRepository(Invoice);
+      const current = await repository.findOne({
+        where: { id: invoice.id, userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!current) {
+        throw new NotFoundException(`Invoice with ID ${id} not found`);
+      }
+      if (!current.paidAt) {
+        throw new ConflictException('Invoice is not marked as paid');
+      }
+      await repository.update(current.id, {
+        paidAt: null,
+        paymentAdvicePath: null,
+      });
+      return current.paymentAdvicePath;
+    });
+
+    if (advicePath) {
+      await this.deleteFileQuietly(
+        { publicId: advicePath, deliveryType: 'authenticated' },
+        `payment advice of invoice ${invoice.id}`,
+      );
+    }
+
+    invoice.paidAt = null;
+    invoice.paymentAdvicePath = null;
+    return this.toResponse(invoice);
+  }
+
+  /** Deletes a Cloudinary file; a failure leaves an orphaned file and is only logged. */
+  private async deleteFileQuietly(
+    file: StoredFile,
+    description: string,
+  ): Promise<void> {
+    await this.cloudinaryService
+      .deleteFile(file)
+      .catch((error: unknown) =>
+        this.logger.warn(
+          `Could not delete ${description} (${file.publicId}): ${String(error)}`,
+        ),
+      );
   }
 
   private async findEntity(userId: string, id: string): Promise<Invoice> {
@@ -197,17 +321,31 @@ export class InvoicesService {
     return `${prefix}-${invoice.invoiceNumber}_${invoice.month}_${invoice.id}`;
   }
 
-  /** Name the PDF is saved under, e.g. `inv_December_2026.pdf`. */
-  private pdfSaveName(invoice: Invoice): string | undefined {
+  /** `2026-12` -> `December_2026`; undefined for an unexpected stored value. */
+  private monthLabel(invoice: Invoice): string | undefined {
     const [year, month] = invoice.month.split('-').map(Number);
     if (!Number.isInteger(year) || !(month >= 1 && month <= 12)) {
-      return undefined; // unexpected stored value: keep Cloudinary's default
+      return undefined;
     }
     const monthName = new Date(Date.UTC(year, month - 1)).toLocaleString(
       'en-US',
       { month: 'long', timeZone: 'UTC' },
     );
-    return `inv_${monthName}_${year}.pdf`;
+    return `${monthName}_${year}`;
+  }
+
+  /**
+   * Name a file is saved under, e.g. `inv_December_2026.pdf`; undefined keeps
+   * Cloudinary's default name. `publicId` supplies the extension.
+   */
+  private saveName(
+    prefix: string,
+    invoice: Invoice,
+    publicId: string,
+  ): string | undefined {
+    const label = this.monthLabel(invoice);
+    const extension = /\.([a-z0-9]+)$/i.exec(publicId)?.[1] ?? 'pdf';
+    return label && `${prefix}_${label}.${extension}`;
   }
 
   private toResponse(invoice: Invoice): InvoiceResponseDto {
@@ -217,7 +355,16 @@ export class InvoicesService {
             publicId: invoice.pdfPath,
             deliveryType: invoice.pdfDeliveryType,
           },
-          this.pdfSaveName(invoice),
+          this.saveName('inv', invoice, invoice.pdfPath),
+        )
+      : null;
+    const adviceLinks = invoice.paymentAdvicePath
+      ? this.cloudinaryService.getFileLinks(
+          {
+            publicId: invoice.paymentAdvicePath,
+            deliveryType: 'authenticated',
+          },
+          this.saveName('payment_advice', invoice, invoice.paymentAdvicePath),
         )
       : null;
     const { taxAmount, totalAmount } = calculateInvoiceTotals(
@@ -243,6 +390,8 @@ export class InvoicesService {
       pdfPreviewUrl: links?.previewUrl ?? null,
       pdfDownloadUrl: links?.downloadUrl ?? null,
       pdfUrlExpiresAt: links?.expiresAt ?? null,
+      paidAt: invoice.paidAt,
+      paymentAdvice: adviceLinks,
       createdAt: invoice.createdAt,
       updatedAt: invoice.updatedAt,
     };

@@ -3,19 +3,29 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Post,
   Query,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBearerAuth,
+  ApiBody,
+  ApiConflictResponse,
+  ApiConsumes,
   ApiCreatedResponse,
   ApiInternalServerErrorResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiPayloadTooLargeResponse,
   ApiTags,
+  ApiUnsupportedMediaTypeResponse,
 } from '@nestjs/swagger';
 import { Idempotent } from '../idempotency/idempotent.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -26,6 +36,11 @@ import { InvoicesService } from './invoices.service';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { QueryInvoicesDto } from './dto/query-invoices.dto';
 import { InvoiceResponseDto } from './dto/invoice-response.dto';
+import {
+  PAYMENT_ADVICE_FIELD,
+  PAYMENT_ADVICE_MAX_BYTES,
+  type UploadedFileData,
+} from './payment-advice';
 
 @ApiTags('Invoices')
 @ApiBearerAuth('jwt')
@@ -73,6 +88,60 @@ export class InvoicesController {
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<InvoiceResponseDto> {
     return this.invoicesService.findOne(userId, id);
+  }
+
+  @Post(':id/payment')
+  @HttpCode(HttpStatus.OK)
+  @UseInterceptors(
+    FileInterceptor(PAYMENT_ADVICE_FIELD, {
+      limits: { fileSize: PAYMENT_ADVICE_MAX_BYTES, files: 1, fields: 0 },
+    }),
+  )
+  @ApiOperation({
+    summary: 'Mark an invoice as paid',
+    description:
+      'Records the current time as the payment date. Optionally attach the payment advice (PDF, JPEG, PNG or WebP, at most 10 MB) as multipart/form-data; it is stored as a private file.',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    required: false,
+    schema: {
+      type: 'object',
+      properties: {
+        [PAYMENT_ADVICE_FIELD]: { type: 'string', format: 'binary' },
+      },
+    },
+  })
+  @ApiOkResponse({ type: InvoiceResponseDto })
+  @ApiNotFoundResponse()
+  @ApiConflictResponse({ description: 'Invoice is already marked as paid' })
+  @ApiPayloadTooLargeResponse({ description: 'File larger than 10 MB' })
+  @ApiUnsupportedMediaTypeResponse({
+    description: 'File is not a PDF, JPEG, PNG or WebP',
+  })
+  @ApiInternalServerErrorResponse({ description: 'Upload failed' })
+  markPaid(
+    @CurrentUser('id') userId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() paymentAdvice?: UploadedFileData,
+  ): Promise<InvoiceResponseDto> {
+    return this.invoicesService.markPaid(userId, id, paymentAdvice);
+  }
+
+  @Delete(':id/payment')
+  @ApiOperation({
+    summary: 'Mark an invoice as unpaid',
+    description:
+      'Clears the payment date and deletes the uploaded payment advice.',
+  })
+  @ApiOkResponse({ type: InvoiceResponseDto })
+  @ApiNotFoundResponse()
+  @ApiConflictResponse({ description: 'Invoice is not marked as paid' })
+  markUnpaid(
+    @CurrentUser('id') userId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<InvoiceResponseDto> {
+    return this.invoicesService.markUnpaid(userId, id);
   }
 
   @Delete(':id')

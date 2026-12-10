@@ -1,6 +1,22 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Client } from '../../clients/entities/client.entity';
 
+export class FileLinksDto {
+  @ApiProperty({ description: 'Signed link that opens the file inline' })
+  previewUrl: string;
+
+  @ApiProperty({ description: 'Signed link that downloads the file' })
+  downloadUrl: string;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    type: Date,
+    description:
+      'When the links expire. Fetch the invoice again for fresh links.',
+  })
+  expiresAt: Date | null;
+}
+
 export class InvoiceResponseDto {
   @ApiProperty({ format: 'uuid' })
   id: string;
@@ -74,6 +90,21 @@ export class InvoiceResponseDto {
       'When the PDF links expire. Fetch the invoice again for fresh links.',
   })
   pdfUrlExpiresAt: Date | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    type: Date,
+    description: 'When the invoice was marked as paid; null while unpaid',
+  })
+  paidAt: Date | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    type: () => FileLinksDto,
+    description:
+      'Signed links to the payment advice uploaded when marking the invoice as paid',
+  })
+  paymentAdvice: FileLinksDto | null;
 
   @ApiProperty()
   createdAt: Date;

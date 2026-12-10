@@ -1,11 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import dayjs from 'dayjs';
-import PdfPrinter from 'pdfmake/src/printer';
-import type {
-  Content,
-  TDocumentDefinitions,
-  TFontDictionary,
-} from 'pdfmake/interfaces';
+// pdfmake exports a class instance whose methods live on its prototype, so it
+// must be imported as a whole (a namespace import would drop the methods).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+import pdfmake = require('pdfmake');
+import type { Content, TDocumentDefinitions } from 'pdfmake/interfaces';
+import { PdfFontRegistry, TextRun } from './pdf-fonts';
 import { Invoice } from './entities/invoice.entity';
 import { User } from '../users/entities/user.entity';
 import { Client } from '../clients/entities/client.entity';
@@ -37,29 +37,21 @@ const highlightLayout = {
 /** Renders invoice PDFs with pdfmake (no headless browser required). */
 @Injectable()
 export class InvoicePdfService {
-  private readonly logger = new Logger(InvoicePdfService.name);
-  private readonly printer: PdfPrinter;
+  // Font files are read once per process and passed to pdfmake as buffers.
+  private readonly fonts = new PdfFontRegistry();
 
   constructor() {
-    // Fonts are decoded once per process instead of per request.
-    this.printer = new PdfPrinter(this.loadFonts());
+    pdfmake.setFonts(this.fonts.dictionary);
+    // Documents only use the embedded fonts: forbid fetching URLs or reading
+    // local files referenced from a document definition.
+    pdfmake.setUrlAccessPolicy(() => false);
+    pdfmake.setLocalAccessPolicy(() => false);
   }
 
   render(invoice: Invoice, user: User, client: Client): Promise<Buffer> {
-    return new Promise((resolve, reject) => {
-      try {
-        const doc = this.printer.createPdfKitDocument(
-          this.buildDefinition(invoice, user, client),
-        );
-        const chunks: Buffer[] = [];
-        doc.on('data', (chunk: Buffer) => chunks.push(chunk));
-        doc.on('end', () => resolve(Buffer.concat(chunks)));
-        doc.on('error', reject);
-        doc.end();
-      } catch (error) {
-        reject(error instanceof Error ? error : new Error(String(error)));
-      }
-    });
+    return pdfmake
+      .createPdf(this.buildDefinition(invoice, user, client))
+      .getBuffer();
   }
 
   buildDefinition(
@@ -71,6 +63,8 @@ export class InvoicePdfService {
       invoice.amount,
       invoice.taxPercentage,
     );
+    // User-entered text may use scripts Roboto cannot render.
+    const t = (value: string | null | undefined) => this.fonts.text(value);
     const symbol = this.currencySymbol(invoice.currency);
     const money = (value: number) => this.formatNumber(value);
     const issueDate = dayjs(invoice.issueDate).format('DD/MM/YYYY');
@@ -100,7 +94,7 @@ export class InvoicePdfService {
       }));
     });
 
-    const highlighted = (text: string): Content => ({
+    const highlighted = (text: string | TextRun[]): Content => ({
       table: {
         body: [
           [{ text, bold: true, margin: [8, 4, 8, 4], color: COLORS.text }],
@@ -147,7 +141,7 @@ export class InvoicePdfService {
                 width: '*',
                 stack: [
                   {
-                    text: user.senderName,
+                    text: t(user.senderName),
                     fontSize: 16,
                     bold: true,
                     margin: [0, 8, 0, 4],
@@ -157,7 +151,7 @@ export class InvoicePdfService {
                       body: [
                         [
                           {
-                            text: user.senderAddress,
+                            text: t(user.senderAddress),
                             margin: [8, 5, 8, 5],
                             fontSize: 10,
                             bold: true,
@@ -192,7 +186,7 @@ export class InvoicePdfService {
                         margin: [0, 2, 6, 2],
                       },
                       highlighted(
-                        `${user.invoicePrefix}-${invoice.invoiceNumber}`,
+                        t(`${user.invoicePrefix}-${invoice.invoiceNumber}`),
                       ),
                     ],
                   ],
@@ -213,9 +207,9 @@ export class InvoicePdfService {
           {
             width: '*',
             stack: [
-              { text: client.name, bold: true, margin: [0, 0, 0, 4] },
+              { text: t(client.name), bold: true, margin: [0, 0, 0, 4] },
               {
-                text: clientAddress,
+                text: t(clientAddress),
                 fontSize: 10,
                 color: COLORS.muted,
                 lineHeight: 1.4,
@@ -245,12 +239,12 @@ export class InvoicePdfService {
                 margin: [0, 6, 0, 6],
               },
               {
-                text: `${symbol} ${money(subtotal)}`,
+                text: t(`${symbol} ${money(subtotal)}`),
                 alignment: 'right',
                 margin: [0, 6, 0, 6],
               },
               {
-                text: `${symbol} ${money(subtotal)}`,
+                text: t(`${symbol} ${money(subtotal)}`),
                 alignment: 'right',
                 margin: [0, 6, 0, 6],
               },
@@ -276,7 +270,7 @@ export class InvoicePdfService {
                 text: [
                   { text: 'Wire transfer to credit of - ', fontSize: 10 },
                   {
-                    text: user.accountHolderName,
+                    text: t(user.accountHolderName),
                     color: COLORS.emphasis,
                     bold: true,
                     fontSize: 10,
@@ -284,7 +278,7 @@ export class InvoicePdfService {
                 ],
                 margin: [0, 2, 0, 6],
               },
-              { text: bankLines, fontSize: 10.5, lineHeight: 1.5 },
+              { text: t(bankLines), fontSize: 10.5, lineHeight: 1.5 },
             ],
           },
           {
@@ -294,7 +288,7 @@ export class InvoicePdfService {
               body: [
                 [
                   { text: 'Subtotal', alignment: 'right' },
-                  { text: symbol, alignment: 'center' },
+                  { text: t(symbol), alignment: 'center' },
                   { text: money(subtotal), alignment: 'right' },
                 ],
                 [
@@ -304,7 +298,7 @@ export class InvoicePdfService {
                       : 'Tax',
                     alignment: 'right',
                   },
-                  { text: symbol, alignment: 'center' },
+                  { text: t(symbol), alignment: 'center' },
                   { text: hasTax ? money(taxAmount) : '-', alignment: 'right' },
                 ],
                 [
@@ -314,7 +308,7 @@ export class InvoicePdfService {
                     alignment: 'right',
                     margin: [0, 6, 0, 6],
                   },
-                  { text: symbol, bold: true, alignment: 'center' },
+                  { text: t(symbol), bold: true, alignment: 'center' },
                   { text: money(totalAmount), bold: true, alignment: 'right' },
                 ],
               ],
@@ -340,7 +334,7 @@ export class InvoicePdfService {
             color: COLORS.accent,
             margin: [0, 0, 0, 2],
           },
-          { text: invoice.notes, fontSize: 10, color: COLORS.muted },
+          { text: t(invoice.notes), fontSize: 10, color: COLORS.muted },
         ],
         margin: [0, 4, 0, 6],
       });
@@ -348,7 +342,7 @@ export class InvoicePdfService {
 
     // ---------- Footer ----------
     content.push({
-      text: user.senderAddress,
+      text: t(user.senderAddress),
       alignment: 'center',
       fontSize: 9,
       color: COLORS.footer,
@@ -368,36 +362,16 @@ export class InvoicePdfService {
   }
 
   private currencySymbol(currency: string): string {
+    let symbol = currency;
     try {
-      return (
+      symbol =
         new Intl.NumberFormat('en-US', { style: 'currency', currency })
           .formatToParts(0)
-          .find((part) => part.type === 'currency')?.value ?? currency
-      );
+          .find((part) => part.type === 'currency')?.value ?? currency;
     } catch {
-      return currency; // unknown/legacy code: print it as-is
+      // unknown/legacy code: print it as-is
     }
-  }
-
-  private loadFonts(): TFontDictionary {
-    // pdfmake ships Roboto as base64 strings in its virtual file system.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const vfs = require('pdfmake/build/vfs_fonts') as Record<string, string>;
-    const font = (file: string): Buffer => {
-      if (!vfs[file]) {
-        this.logger.error(`pdfmake font missing: ${file}`);
-        throw new Error(`pdfmake font missing: ${file}`);
-      }
-      return Buffer.from(vfs[file], 'base64');
-    };
-
-    return {
-      Roboto: {
-        normal: font('Roboto-Regular.ttf'),
-        bold: font('Roboto-Medium.ttf'),
-        italics: font('Roboto-Italic.ttf'),
-        bolditalics: font('Roboto-MediumItalic.ttf'),
-      },
-    } as unknown as TFontDictionary;
+    // Fall back to the ISO code when no embedded font has the symbol's glyph.
+    return this.fonts.canRender(symbol) ? symbol : currency;
   }
 }

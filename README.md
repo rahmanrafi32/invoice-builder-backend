@@ -66,10 +66,13 @@
 - **Client Contact Information** - Store email, phone, and address details
 
 ### 📑 PDF Generation & Management
-- **Automatic PDF Generation** - PDFMake integration for professional invoice PDFs
-- **Cloud Storage Integration** - Cloudinary for secure file hosting and delivery
-- **PDF Preview URLs** - Generate shareable preview links
-- **PDF Download URLs** - Create direct download links for invoices
+- **Automatic PDF Generation** - pdfmake 0.3 with embedded fonts (Latin, Cyrillic, Greek, plus
+  Bengali, Devanagari and Thai via Noto Sans fallback)
+- **Private Storage** - PDFs are stored in Cloudinary as `authenticated` files: they cannot be
+  opened through a public URL
+- **Signed, Expiring Links** - preview and download links are signed and expire
+  (`PDF_URL_TTL_SECONDS`, default 1 hour); the API returns `pdfUrlExpiresAt`
+- **Resilient Uploads** - per-request timeout and automatic retry with backoff on transient errors
 - **Automatic Cleanup** - Delete PDFs from Cloudinary when invoices are removed
 
 ### 💾 Database Features
@@ -132,7 +135,7 @@
 
 Before you begin, ensure you have the following installed:
 
-- **Node.js** (v18.0.0 or higher)
+- **Node.js** (v22.12 or higher; needed by pdfmake 0.3's ES-module dependencies)
 - **npm** (v9.0.0 or higher)
 - **Docker** & **Docker Compose** (for containerized setup)
 - **PostgreSQL** (v16 - can also use Docker)
@@ -195,6 +198,8 @@ if a required value is missing or malformed, so there are no insecure fallback s
 | `DB_HOST`, `DB_USERNAME`, `DB_PASSWORD`, `DB_NAME` | ✅ outside production | | |
 | `DB_PORT` / `DB_SLAVE_PORT` | | `5432` / – | Replica is used only when `DB_SLAVE_PORT` is set |
 | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | ✅ | | |
+| `PDF_URL_TTL_SECONDS` | | `3600` | Lifetime of signed PDF links (60 s – 7 days) |
+| `CLOUDINARY_UPLOAD_TIMEOUT_MS` | | `20000` | Per-attempt upload timeout (3 attempts) |
 
 ### Database Configuration
 
@@ -281,6 +286,18 @@ npm run migration:show
 npm run migration:run:prod
 ```
 
+### One-off: make legacy PDFs private
+
+PDFs uploaded before private storage was introduced are marked `pdfDeliveryType = 'upload'` by the
+migration and keep working through their old public links. To convert them (their public URLs then
+stop working), run once after deploying:
+
+```bash
+npm run build
+npm run pdf:make-private -- --dry-run   # lists what would change
+npm run pdf:make-private                # safe to re-run; exits 1 if any file failed
+```
+
 ---
 
 ## ✅ Testing
@@ -289,10 +306,17 @@ npm run migration:run:prod
 npm test            # unit tests (services, utils, env validation, PDF rendering)
 npm run test:e2e    # HTTP-level tests: real guards, pipes, interceptors, filter; mocked persistence
 npm run test:cov    # coverage report in coverage/
+
+# Integration tests against a real, EMPTY PostgreSQL (the schema is dropped and recreated):
+# migrations up/down/up, transactions, row locks, idempotency, the full HTTP flow.
+# Only Cloudinary's network calls are faked.
+TEST_DB_HOST=localhost TEST_DB_PORT=5432 TEST_DB_USERNAME=postgres \
+TEST_DB_PASSWORD=postgres TEST_DB_NAME=invoice_test npm run test:integration
 ```
 
 CI (`.github/workflows/ci.yml`) runs lint, format check, type check, unit + e2e tests and the build
-on every pull request; the deployment workflow runs the same gates before migrating and deploying.
+on every pull request, plus the integration tests against a PostgreSQL service container; the
+deployment workflow runs the same gates before migrating and deploying.
 
 ---
 
@@ -302,7 +326,8 @@ on every pull request; the deployment workflow runs the same gates before migrat
 src/
 ├── main.ts                     # Bootstrap: Swagger, shutdown hooks, listen
 ├── app.setup.ts                # Helmet, CORS, global ValidationPipe (shared with e2e tests)
-├── app.module.ts               # Root module + global guards/interceptors/filter (via DI)
+├── app.module.ts               # Root module
+├── app.providers.ts            # Global guards/interceptors/filter (via DI)
 ├── config/
 │   ├── env.validation.ts       # Typed, validated environment schema
 │   ├── database.config.ts      # TypeORM options (primary + optional replica)
@@ -313,7 +338,7 @@ src/
 │   ├── filters/                # AllExceptionsFilter (consistent error body, DB error mapping)
 │   ├── interceptors/           # LoggingInterceptor
 │   ├── transformers/           # NUMERIC -> number column transformer
-│   └── utils/
+│   └── utils/                  # SQL helpers, withRetry (exponential backoff)
 ├── database/
 │   ├── data-source.ts          # TypeORM CLI data source
 │   └── migrations/
@@ -324,12 +349,17 @@ src/
 │   └── dto/
 ├── users/                      # User entity + UsersService (all user persistence)
 ├── clients/                    # Client CRUD (soft delete / archive)
-├── invoices/                   # Invoice CRUD, numbering, InvoicePdfService (pdfmake)
-├── cloudinary/                 # Injectable Cloudinary client + upload/delete/url service
+├── invoices/                   # Invoice CRUD, numbering, InvoicePdfService (pdfmake),
+│                               # PdfFontRegistry (per-character font fallback)
+├── cloudinary/                 # Injectable Cloudinary client: private upload (retry), signed links, delete
+├── idempotency/                # Idempotency-Key interceptor, @Idempotent(), key storage
 ├── health/                     # /health (liveness), /health/ready (DB readiness, Terminus)
+├── scripts/                    # One-off operational scripts (make legacy PDFs private)
 └── types/                      # Ambient typings for untyped packages
 test/
-└── app.e2e-spec.ts
+├── app.e2e-spec.ts             # HTTP pipeline tests (mocked persistence)
+├── integration/                # Real PostgreSQL tests (npm run test:integration)
+└── esm-to-cjs.transformer.js   # Lets Jest load pdfkit's ES-module dependencies
 ```
 
 ### Request pipeline
@@ -338,9 +368,10 @@ test/
 2. **ThrottlerGuard** (global) – per-IP rate limiting, stricter on credential endpoints
 3. **JwtAuthGuard** (global) – every route needs a Bearer token unless marked `@Public()`
 4. **ValidationPipe** (global) – whitelists and transforms DTOs
-5. **LoggingInterceptor** + **ClassSerializerInterceptor** – request logs; `@Exclude()`d fields
+5. **IdempotencyInterceptor** (`@Idempotent()` on `POST /invoices`, `POST /clients`) – see below
+6. **LoggingInterceptor** + **ClassSerializerInterceptor** – request logs; `@Exclude()`d fields
    (password / refresh-token hashes) never leave the API
-6. **AllExceptionsFilter** – uniform error body; unique violations become `409`, unknown errors a
+7. **AllExceptionsFilter** – uniform error body; unique violations become `409`, unknown errors a
    generic `500` (stack traces are logged, never returned)
 
 ---
@@ -363,11 +394,27 @@ test/
 - `POST` allocates the next per-user invoice number inside a transaction (row lock), renders the
   PDF and uploads it to Cloudinary. If the PDF step fails, the invoice is rolled back.
 - `GET` supports `page`, `limit`, `search` (client name), `month` (`YYYY-MM`) and `clientId`.
-- Responses include `taxAmount`, `totalAmount`, `clientName`, `pdfPreviewUrl`, `pdfDownloadUrl`.
+- Responses include `taxAmount`, `totalAmount`, `clientName`, `pdfPreviewUrl`, `pdfDownloadUrl`
+  and `pdfUrlExpiresAt`. The PDF links are signed and expire: fetch the invoice again for fresh
+  links instead of storing them.
+
+### Idempotency (`Idempotency-Key` header)
+Creating requests (`POST /invoices`, `POST /clients`) accept an optional `Idempotency-Key` header
+(1–255 printable ASCII characters; a UUID per form submission is recommended):
+
+- The first request is processed and its response stored for 24 hours (per user and key).
+- Repeating it (network retry, double click) returns the stored response with the header
+  `Idempotent-Replayed: true` instead of creating a duplicate.
+- While the first request is still running, a repeat gets `409`; reusing the key with a different
+  payload gets `422`. If the request fails, the key is released so the client can retry it.
+- Requests without the header behave as before.
 
 ### Cloudinary
 - Injectable, configured client (`CLOUDINARY` token) built from `ConfigService`.
-- Stores the Cloudinary `public_id` in `invoice.pdfPath`; legacy full URLs are still understood.
+- Uploads are private (`type: authenticated`) with a timeout and up to 3 attempts (retrying only
+  timeouts, network errors, 429 and 5xx). Links are generated with `private_download_url`.
+- Stores the Cloudinary `public_id` in `invoice.pdfPath` and the delivery type in
+  `invoice.pdfDeliveryType`; legacy public files (and legacy full URLs) are still served.
 
 ---
 

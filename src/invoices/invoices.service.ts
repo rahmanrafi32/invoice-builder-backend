@@ -16,7 +16,10 @@ import {
   computeInvoiceDates,
   normalizeMonth,
 } from './invoice.utils';
-import { CloudinaryService } from '../cloudinary/cloudinary.service';
+import {
+  CloudinaryService,
+  StoredFile,
+} from '../cloudinary/cloudinary.service';
 import { ClientsService } from '../clients/clients.service';
 import { User } from '../users/entities/user.entity';
 import { PaginatedResponseDto } from '../common/dto/paginated-response.dto';
@@ -75,14 +78,18 @@ export class InvoicesService {
       );
     });
 
+    let stored: StoredFile | undefined;
     try {
       const pdf = await this.invoicePdfService.render(invoice, user, client);
-      invoice.pdfPath = await this.cloudinaryService.uploadPdf(
+      stored = await this.cloudinaryService.uploadPdf(
         pdf,
         this.pdfFileName(user, invoice),
       );
+      invoice.pdfPath = stored.publicId;
+      invoice.pdfDeliveryType = stored.deliveryType;
       await this.invoicesRepository.update(invoice.id, {
-        pdfPath: invoice.pdfPath,
+        pdfPath: stored.publicId,
+        pdfDeliveryType: stored.deliveryType,
       });
     } catch (error) {
       this.logger.error(
@@ -91,6 +98,15 @@ export class InvoicesService {
       );
       // Compensate: an invoice without its PDF is not useful to the user.
       await this.invoicesRepository.delete(invoice.id);
+      if (stored) {
+        await this.cloudinaryService
+          .deleteFile(stored)
+          .catch((cleanupError: unknown) =>
+            this.logger.warn(
+              `Could not remove orphaned PDF ${stored?.publicId}: ${String(cleanupError)}`,
+            ),
+          );
+      }
       throw new InternalServerErrorException(
         'Failed to generate the invoice PDF',
       );
@@ -149,7 +165,10 @@ export class InvoicesService {
     if (invoice.pdfPath) {
       // Best effort: the invoice is already gone; an orphaned file is only logged.
       await this.cloudinaryService
-        .deleteFile(invoice.pdfPath)
+        .deleteFile({
+          publicId: invoice.pdfPath,
+          deliveryType: invoice.pdfDeliveryType,
+        })
         .catch((error: unknown) =>
           this.logger.warn(
             `Could not delete PDF ${invoice.pdfPath} for invoice ${invoice.id}: ${String(error)}`,
@@ -179,6 +198,12 @@ export class InvoicesService {
   }
 
   private toResponse(invoice: Invoice): InvoiceResponseDto {
+    const links = invoice.pdfPath
+      ? this.cloudinaryService.getFileLinks({
+          publicId: invoice.pdfPath,
+          deliveryType: invoice.pdfDeliveryType,
+        })
+      : null;
     const { taxAmount, totalAmount } = calculateInvoiceTotals(
       invoice.amount,
       invoice.taxPercentage,
@@ -199,12 +224,9 @@ export class InvoicesService {
       clientName: invoice.client?.name,
       client: invoice.client,
       pdfPath: invoice.pdfPath,
-      pdfPreviewUrl: invoice.pdfPath
-        ? this.cloudinaryService.getFileUrl(invoice.pdfPath)
-        : null,
-      pdfDownloadUrl: invoice.pdfPath
-        ? this.cloudinaryService.getFileUrl(invoice.pdfPath, { download: true })
-        : null,
+      pdfPreviewUrl: links?.previewUrl ?? null,
+      pdfDownloadUrl: links?.downloadUrl ?? null,
+      pdfUrlExpiresAt: links?.expiresAt ?? null,
       createdAt: invoice.createdAt,
       updatedAt: invoice.updatedAt,
     };

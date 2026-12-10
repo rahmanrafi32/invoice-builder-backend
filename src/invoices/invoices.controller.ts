@@ -17,6 +17,7 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
+import { Idempotent } from '../idempotency/idempotent.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { PaginatedResponseDto } from '../common/dto/paginated-response.dto';
 import { MessageResponseDto } from '../common/dto/message-response.dto';
@@ -33,6 +34,7 @@ export class InvoicesController {
   constructor(private readonly invoicesService: InvoicesService) {}
 
   @Post()
+  @Idempotent()
   @ApiOperation({
     summary: 'Create an invoice',
     description:

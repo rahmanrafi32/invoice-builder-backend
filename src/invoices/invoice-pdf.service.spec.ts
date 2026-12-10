@@ -49,4 +49,28 @@ describe('InvoicePdfService', () => {
     expect(json).not.toContain('null');
     expect(json).toContain('Thanks!');
   });
+
+  it('renders non-Latin names with a font that supports them', async () => {
+    const bengaliClient = Object.assign(new Client(), {
+      name: 'রহমান ট্রেডার্স',
+      address: 'শ্রীমঙ্গল, সিলেট',
+      city: null,
+      country: 'Bangladesh',
+    });
+    const definition = JSON.stringify(
+      service.buildDefinition(invoice, user, bengaliClient),
+    );
+    expect(definition).toContain('"font":"NotoSansBengali"');
+
+    const pdf = await service.render(invoice, user, bengaliClient);
+    expect(pdf.subarray(0, 4).toString()).toBe('%PDF');
+    expect(pdf.toString('latin1')).toContain('NotoSansBengali');
+  });
+
+  it('falls back to the currency code when no font has the symbol', () => {
+    const uah = Object.assign(new Invoice(), { ...invoice, currency: 'UAH' });
+    const json = JSON.stringify(service.buildDefinition(uah, user, client));
+    expect(json).not.toContain('₴');
+    expect(json).toContain('UAH');
+  });
 });

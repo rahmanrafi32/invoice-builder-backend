@@ -45,10 +45,15 @@ describe('InvoicesService', () => {
     transaction: (cb: (m: typeof manager) => Promise<Invoice>) => cb(manager),
   };
   const clientsService = { findOne: jest.fn().mockResolvedValue(client) };
+  const expiresAt = new Date('2030-01-01T00:00:00Z');
   const cloudinary = {
     uploadPdf: jest.fn(),
-    deleteFile: jest.fn(),
-    getFileUrl: jest.fn((id: string) => `https://cdn/${id}`),
+    deleteFile: jest.fn().mockResolvedValue(undefined),
+    getFileLinks: jest.fn(({ publicId }: { publicId: string }) => ({
+      previewUrl: `https://signed/${publicId}`,
+      downloadUrl: `https://signed/${publicId}?attachment=true`,
+      expiresAt,
+    })),
   };
   const pdf = { render: jest.fn().mockResolvedValue(Buffer.from('%PDF')) };
 
@@ -76,7 +81,10 @@ describe('InvoicesService', () => {
     };
 
     it('allocates the next number under a row lock and returns URLs and totals', async () => {
-      cloudinary.uploadPdf.mockResolvedValue('invoices/INV-42');
+      cloudinary.uploadPdf.mockResolvedValue({
+        publicId: 'invoices/INV-42.pdf',
+        deliveryType: 'authenticated',
+      });
 
       const result = await service.create(user, dto);
 
@@ -93,12 +101,16 @@ describe('InvoicesService', () => {
         taxAmount: 100,
         totalAmount: 1100,
         clientName: 'Acme',
-        pdfPath: 'invoices/INV-42',
-        pdfPreviewUrl: 'https://cdn/invoices/INV-42',
+        pdfPath: 'invoices/INV-42.pdf',
+        pdfPreviewUrl: 'https://signed/invoices/INV-42.pdf',
+        pdfDownloadUrl: 'https://signed/invoices/INV-42.pdf?attachment=true',
+        pdfUrlExpiresAt: expiresAt,
       });
+      expect(result).not.toHaveProperty('pdfDeliveryType');
       expect(result).not.toHaveProperty('user');
       expect(invoicesRepository.update).toHaveBeenCalledWith('inv-1', {
-        pdfPath: 'invoices/INV-42',
+        pdfPath: 'invoices/INV-42.pdf',
+        pdfDeliveryType: 'authenticated',
       });
     });
 
@@ -109,6 +121,22 @@ describe('InvoicesService', () => {
         InternalServerErrorException,
       );
       expect(invoicesRepository.delete).toHaveBeenCalledWith('inv-1');
+      expect(cloudinary.deleteFile).not.toHaveBeenCalled();
+    });
+
+    it('removes the uploaded PDF too if saving its reference fails', async () => {
+      const stored = {
+        publicId: 'invoices/INV-42.pdf',
+        deliveryType: 'authenticated',
+      };
+      cloudinary.uploadPdf.mockResolvedValue(stored);
+      invoicesRepository.update.mockRejectedValueOnce(new Error('db down'));
+
+      await expect(service.create(user, dto)).rejects.toBeInstanceOf(
+        InternalServerErrorException,
+      );
+      expect(invoicesRepository.delete).toHaveBeenCalledWith('inv-1');
+      expect(cloudinary.deleteFile).toHaveBeenCalledWith(stored);
     });
   });
 
@@ -118,7 +146,8 @@ describe('InvoicesService', () => {
         Object.assign(new Invoice(), {
           id: 'inv-1',
           invoiceNumber: 3,
-          pdfPath: 'invoices/x',
+          pdfPath: 'invoices/x.pdf',
+          pdfDeliveryType: 'authenticated',
         }),
       );
       cloudinary.deleteFile.mockRejectedValue(new Error('down'));
@@ -127,7 +156,10 @@ describe('InvoicesService', () => {
         message: 'Invoice #3 deleted successfully',
       });
       expect(invoicesRepository.delete).toHaveBeenCalledWith('inv-1');
-      expect(cloudinary.deleteFile).toHaveBeenCalledWith('invoices/x');
+      expect(cloudinary.deleteFile).toHaveBeenCalledWith({
+        publicId: 'invoices/x.pdf',
+        deliveryType: 'authenticated',
+      });
     });
   });
 });

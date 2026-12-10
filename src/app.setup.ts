@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import helmet from 'helmet';
 import { EnvironmentVariables } from './config/env.validation';
+import { IDEMPOTENT_REPLAYED_HEADER } from './idempotency/idempotency.interceptor';
 
 /**
  * HTTP-level configuration shared by `main.ts` and the e2e tests, so tests
@@ -26,7 +27,10 @@ export function configureApp(app: NestExpressApplication): void {
     // Kept permissive for backward compatibility; set CORS_ORIGINS to lock it down.
     logger.warn('CORS_ORIGINS is not set: accepting requests from any origin');
   }
-  app.enableCors({ origin: corsOrigins?.length ? corsOrigins : true });
+  app.enableCors({
+    origin: corsOrigins?.length ? corsOrigins : true,
+    exposedHeaders: [IDEMPOTENT_REPLAYED_HEADER],
+  });
 
   app.useGlobalPipes(
     new ValidationPipe({

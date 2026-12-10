@@ -138,6 +138,18 @@ export class EnvironmentVariables {
   @IsString()
   @IsNotEmpty()
   CLOUDINARY_API_SECRET: string;
+
+  /** Lifetime of the signed PDF preview/download links. */
+  @IsInt()
+  @Min(60)
+  @Max(7 * 24 * 3600)
+  PDF_URL_TTL_SECONDS: number = 3600;
+
+  /** Per-attempt timeout for PDF uploads (failed attempts are retried). */
+  @IsInt()
+  @Min(1000)
+  @Max(120_000)
+  CLOUDINARY_UPLOAD_TIMEOUT_MS: number = 20_000;
 }
 
 export function validateEnv(

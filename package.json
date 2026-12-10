@@ -26,9 +26,14 @@
     "migration:revert": "typeorm-ts-node-commonjs migration:revert -d src/database/data-source.ts",
     "migration:show": "typeorm-ts-node-commonjs migration:show -d src/database/data-source.ts",
     "migration:run:prod": "typeorm migration:run -d dist/database/data-source.js",
-    "test:e2e": "jest --config ./test/jest-e2e.json"
+    "test:e2e": "jest --config ./test/jest-e2e.json",
+    "pdf:make-private": "node dist/scripts/make-pdfs-private.js",
+    "test:integration": "jest --config ./test/jest-integration.json"
   },
   "dependencies": {
+    "@expo-google-fonts/noto-sans-bengali": "^0.4.4",
+    "@expo-google-fonts/noto-sans-devanagari": "^0.4.2",
+    "@expo-google-fonts/noto-sans-thai": "^0.4.2",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.3",
     "@nestjs/core": "^11.0.1",
@@ -45,11 +50,12 @@
     "class-validator": "^0.14.4",
     "cloudinary": "^2.9.0",
     "dayjs": "^1.11.19",
+    "fontkit": "^3.0.0",
     "helmet": "^9.0.0",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
     "passport-local": "^1.0.0",
-    "pdfmake": "^0.2.0",
+    "pdfmake": "^0.3.16",
     "pg": "^8.19.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
@@ -68,7 +74,7 @@
     "@types/node": "^22.10.7",
     "@types/passport-jwt": "^4.0.1",
     "@types/passport-local": "^1.0.38",
-    "@types/pdfmake": "^0.3.2",
+    "@types/pdfmake": "^0.3.5",
     "@types/supertest": "^6.0.2",
     "eslint": "^9.18.0",
     "eslint-config-prettier": "^10.0.1",
@@ -94,7 +100,8 @@
     "rootDir": "src",
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {
-      "^.+\\.(t|j)s$": "ts-jest"
+      "^.+\\.ts$": "ts-jest",
+      "node_modules/.+\\.m?js$": "<rootDir>/../test/esm-to-cjs.transformer.js"
     },
     "collectCoverageFrom": [
       "**/*.(t|j)s",
@@ -102,9 +109,12 @@
       "!main.ts"
     ],
     "coverageDirectory": "../coverage",
-    "testEnvironment": "node"
+    "testEnvironment": "node",
+    "transformIgnorePatterns": [
+      "/node_modules/(?!.*/node_modules/)(?!(fontkit|restructure|unicode-properties|unicode-trie|dfa|brotli|png-js|linebreak|@noble)/)"
+    ]
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   }
 }

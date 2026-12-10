@@ -51,11 +51,29 @@ export class InvoiceResponseDto {
   })
   pdfPath: string | null;
 
-  @ApiPropertyOptional({ nullable: true, type: String })
+  @ApiPropertyOptional({
+    nullable: true,
+    type: String,
+    description:
+      'Signed link that opens the PDF inline; expires at pdfUrlExpiresAt',
+  })
   pdfPreviewUrl: string | null;
 
-  @ApiPropertyOptional({ nullable: true, type: String })
+  @ApiPropertyOptional({
+    nullable: true,
+    type: String,
+    description:
+      'Signed link that downloads the PDF; expires at pdfUrlExpiresAt',
+  })
   pdfDownloadUrl: string | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    type: Date,
+    description:
+      'When the PDF links expire. Fetch the invoice again for fresh links.',
+  })
+  pdfUrlExpiresAt: Date | null;
 
   @ApiProperty()
   createdAt: Date;

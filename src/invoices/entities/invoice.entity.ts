@@ -14,6 +14,7 @@ import { ApiHideProperty } from '@nestjs/swagger';
 import { User } from '../../users/entities/user.entity';
 import { Client } from '../../clients/entities/client.entity';
 import { decimalTransformer } from '../../common/transformers/decimal.transformer';
+import type { DeliveryType } from '../../cloudinary/cloudinary.service';
 
 @Entity('invoice')
 @Unique('UQ_invoice_userId_invoiceNumber', ['userId', 'invoiceNumber'])
@@ -87,6 +88,15 @@ export class Invoice {
   /** Cloudinary public_id of the generated PDF. */
   @Column({ type: 'varchar', nullable: true })
   pdfPath: string | null;
+
+  /**
+   * Cloudinary delivery type of the PDF: `authenticated` (private, signed links)
+   * or `upload` (legacy public file, see `npm run pdf:make-private`).
+   */
+  @ApiHideProperty()
+  @Exclude()
+  @Column({ type: 'varchar', length: 20, default: 'authenticated' })
+  pdfDeliveryType: DeliveryType;
 
   @CreateDateColumn()
   createdAt: Date;

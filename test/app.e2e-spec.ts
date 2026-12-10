@@ -13,7 +13,7 @@ import { ThrottlerModule } from '@nestjs/throttler';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import type { App } from 'supertest/types';
-import { GLOBAL_PROVIDERS } from '../src/app.module';
+import { GLOBAL_PROVIDERS } from '../src/app.providers';
 import { configureApp } from '../src/app.setup';
 import { validateEnv } from '../src/config/env.validation';
 import { AuthModule } from '../src/auth/auth.module';
@@ -25,6 +25,8 @@ import { InvoicesService } from '../src/invoices/invoices.service';
 import { User } from '../src/users/entities/user.entity';
 import { Client } from '../src/clients/entities/client.entity';
 import { Invoice } from '../src/invoices/entities/invoice.entity';
+import { IdempotencyKey } from '../src/idempotency/idempotency-key.entity';
+import { IdempotencyService } from '../src/idempotency/idempotency.service';
 
 const env = {
   NODE_ENV: 'test',
@@ -82,6 +84,12 @@ describe('HTTP API (e2e)', () => {
     create: jest.fn().mockResolvedValue({ id: 'x' }),
   };
 
+  const idempotency = {
+    claim: jest.fn().mockResolvedValue({ kind: 'claimed', id: 'k1' }),
+    complete: jest.fn(),
+    release: jest.fn(),
+  };
+
   beforeAll(async () => {
     Logger.overrideLogger(false);
     const moduleRef = await Test.createTestingModule({
@@ -104,6 +112,10 @@ describe('HTTP API (e2e)', () => {
       .useValue({})
       .overrideProvider(getRepositoryToken(Invoice))
       .useValue({})
+      .overrideProvider(getRepositoryToken(IdempotencyKey))
+      .useValue({})
+      .overrideProvider(IdempotencyService)
+      .useValue(idempotency)
       .overrideProvider(UsersService)
       .useValue(users)
       .overrideProvider(ClientsService)
@@ -248,6 +260,37 @@ describe('HTTP API (e2e)', () => {
         expect.objectContaining({ id: user.id }),
         expect.objectContaining({ amount: 5000, month: '2025-04' }),
       );
+    });
+  });
+
+  describe('idempotency', () => {
+    it('replays a stored response for a repeated Idempotency-Key', async () => {
+      idempotency.claim.mockResolvedValueOnce({
+        kind: 'replay',
+        body: { id: 'existing-invoice' },
+      });
+
+      const res = await request(http)
+        .post('/invoices')
+        .set(auth())
+        .set('Idempotency-Key', 'b6a7c0f2-1d6e-4f7e-9a51-0c2d3e4f5a6b')
+        .send({ clientId: user.id, amount: 5000, month: '2025-04' })
+        .expect(201);
+
+      expect(res.body).toEqual({ id: 'existing-invoice' });
+      expect(res.headers['idempotent-replayed']).toBe('true');
+      expect(invoices.create).not.toHaveBeenCalled();
+    });
+
+    it('releases the key when the request fails validation', async () => {
+      await request(http)
+        .post('/invoices')
+        .set(auth())
+        .set('Idempotency-Key', 'k-invalid-payload')
+        .send({ amount: -1 })
+        .expect(400);
+      // The key was claimed by the interceptor, then released because the request failed.
+      expect(idempotency.release).toHaveBeenCalledWith('k1');
     });
   });
 

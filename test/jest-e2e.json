@@ -4,6 +4,10 @@
   "testEnvironment": "node",
   "testRegex": ".e2e-spec.ts$",
   "transform": {
-    "^.+\\.(t|j)s$": "ts-jest"
-  }
+    "^.+\\.ts$": "ts-jest",
+    "node_modules/.+\\.m?js$": "<rootDir>/esm-to-cjs.transformer.js"
+  },
+  "transformIgnorePatterns": [
+    "/node_modules/(?!.*/node_modules/)(?!(fontkit|restructure|unicode-properties|unicode-trie|dfa|brotli|png-js|linebreak|@noble)/)"
+  ]
 }

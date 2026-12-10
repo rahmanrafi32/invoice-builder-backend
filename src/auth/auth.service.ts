@@ -1,232 +1,178 @@
 import {
+  ConflictException,
   Injectable,
   UnauthorizedException,
-  BadRequestException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
-import { User } from './entities/user.entity';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { UsersService } from '../users/users.service';
+import { User } from '../users/entities/user.entity';
+import { EnvironmentVariables } from '../config/env.validation';
 import { RegisterDto } from './dto/register.dto';
-import { LoginDto } from './dto/login.dto';
-import { UpdateProfileDto } from './dto/update-profile.dto';
-import { validatePassword } from './utils/password.validator';
+import { ChangePasswordDto } from './dto/change-password.dto';
+import { AuthResponseDto } from './dto/auth-response.dto';
+import {
+  AccessTokenPayload,
+  RefreshTokenPayload,
+} from './interfaces/jwt-payload.interface';
+import { MessageResponseDto } from '../common/dto/message-response.dto';
+
+const BCRYPT_ROUNDS = 12;
+
+/**
+ * Hash compared against when the email does not exist, so a failed login takes
+ * the same time whether or not the account exists (prevents user enumeration).
+ */
+const DUMMY_PASSWORD_HASH =
+  '$2b$12$4x5yBHnKmkTTIjqWg98uvelzFkv/397msZf7scBhOQWoppRSzDfFO';
+
+/**
+ * Refresh tokens are high-entropy JWTs, so a fast SHA-256 digest is the right
+ * storage hash. (bcrypt is unsuitable: it only reads the first 72 bytes, and
+ * every JWT for the same user shares its first 72 bytes, so any old token
+ * would have matched.)
+ */
+const hashToken = (token: string): string =>
+  createHash('sha256').update(token).digest('hex');
+
+const safeEqual = (a: string, b: string): boolean => {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+};
 
 @Injectable()
 export class AuthService {
   constructor(
-    @InjectRepository(User)
-    private userRepository: Repository<User>,
-    private jwtService: JwtService,
+    private readonly usersService: UsersService,
+    private readonly jwtService: JwtService,
+    private readonly config: ConfigService<EnvironmentVariables, true>,
   ) {}
 
-  async register(dto: RegisterDto) {
-    const existingUser = await this.userRepository.findOne({
-      where: { email: dto.email },
+  async register(dto: RegisterDto): Promise<AuthResponseDto> {
+    if (await this.usersService.existsByEmail(dto.email)) {
+      throw new ConflictException('Email already registered');
+    }
+
+    const user = await this.usersService.create({
+      ...dto,
+      password: await bcrypt.hash(dto.password, BCRYPT_ROUNDS),
     });
 
-    if (existingUser) {
-      throw new BadRequestException('Email already registered');
-    }
-
-    // Validate password
-    const passwordValidation = validatePassword(dto.password);
-    if (!passwordValidation.isValid) {
-      throw new BadRequestException({
-        message: 'Invalid password',
-        errors: passwordValidation.errors,
-      });
-    }
-
-    const hashedPassword = await bcrypt.hash(dto.password, 10);
-
-    const user = this.userRepository.create({
-      email: dto.email,
-      password: hashedPassword,
-      name: dto.name,
-      senderName: dto.senderName,
-      senderEmail: dto.senderEmail,
-      senderPhone: dto.senderPhone,
-      senderAddress: dto.senderAddress,
-      senderCity: dto.senderCity,
-      senderCountry: dto.senderCountry,
-      senderTaxId: dto.senderTaxId,
-      bankName: dto.bankName,
-      accountNumber: dto.accountNumber,
-      accountHolderName: dto.accountHolderName,
-      routingCode: dto.routingCode,
-      swiftCode: dto.swiftCode,
-      branchName: dto.branchName,
-      invoicePrefix: dto.invoicePrefix || 'INV',
-      defaultCurrency: dto.defaultCurrency || 'USD',
-      defaultPaymentTermsDays: dto.defaultPaymentTermsDays || 7,
-    });
-
-    await this.userRepository.save(user);
-
-    return this.generateTokens(user);
+    return this.issueTokens(user);
   }
 
-  async validateCredentials(email: string, password: string) {
-    const user = await this.userRepository.findOne({ where: { email } });
+  /** Used by LocalStrategy. Returns the user without the password hash. */
+  async validateCredentials(
+    email: string,
+    password: string,
+  ): Promise<User | null> {
+    const user = await this.usersService.findByEmailWithPassword(email);
+    const isValid = await bcrypt.compare(
+      password,
+      user?.password ?? DUMMY_PASSWORD_HASH,
+    );
+    if (!user || !isValid) return null;
 
-    if (!user) {
-      return null;
-    }
-
-    const isPasswordValid = await bcrypt.compare(password, user.password);
-
-    if (!isPasswordValid) {
-      return null;
-    }
-
-    return user;
+    const { password: _password, ...safeUser } = user;
+    return Object.assign(new User(), safeUser);
   }
 
-  async login(dto: LoginDto) {
-    const user = await this.validateCredentials(dto.email, dto.password);
-
-    if (!user) {
-      throw new UnauthorizedException('Invalid email or password');
-    }
-
-    if (!user.isActive) {
-      throw new UnauthorizedException('User account is inactive');
-    }
-
-    return this.generateTokens(user);
+  login(user: User): Promise<AuthResponseDto> {
+    return this.issueTokens(user);
   }
 
-  async refreshToken(token: string) {
+  async refresh(refreshToken: string): Promise<AuthResponseDto> {
+    let payload: RefreshTokenPayload;
     try {
-      const payload = this.jwtService.verify(token, {
-        secret: process.env.JWT_REFRESH_SECRET,
-      });
-
-      const user = await this.userRepository.findOne({
-        where: { id: payload.sub, isActive: true },
-      });
-
-      if (!user || !user.refreshToken) {
-        throw new UnauthorizedException('Invalid refresh token');
-      }
-
-      // Verify stored refresh token matches
-      const isRefreshTokenValid = await bcrypt.compare(
-        token,
-        user.refreshToken,
+      payload = await this.jwtService.verifyAsync<RefreshTokenPayload>(
+        refreshToken,
+        { secret: this.config.get('JWT_REFRESH_SECRET', { infer: true }) },
       );
-
-      if (!isRefreshTokenValid) {
-        throw new UnauthorizedException('Refresh token mismatch');
-      }
-
-      // Check if refresh token is expired
-      if (
-        user.refreshTokenExpiresAt &&
-        user.refreshTokenExpiresAt < new Date()
-      ) {
-        throw new UnauthorizedException('Refresh token expired');
-      }
-
-      // Generate new tokens
-      return this.generateTokens(user);
-    } catch (error) {
+    } catch {
       throw new UnauthorizedException('Invalid refresh token');
     }
+
+    const user = await this.usersService.findActiveByIdWithRefreshToken(
+      payload.sub,
+    );
+    if (
+      !user?.refreshToken ||
+      !safeEqual(hashToken(refreshToken), user.refreshToken) ||
+      (user.refreshTokenExpiresAt && user.refreshTokenExpiresAt < new Date())
+    ) {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+
+    const {
+      refreshToken: _hash,
+      refreshTokenExpiresAt: _exp,
+      ...safeUser
+    } = user;
+    return this.issueTokens(Object.assign(new User(), safeUser));
   }
 
-  async logout(userId: string) {
-    await this.userRepository.update(
-      { id: userId },
-      {
-        refreshToken: null,
-        refreshTokenExpiresAt: null,
-      },
-    );
-
+  async logout(userId: string): Promise<MessageResponseDto> {
+    await this.usersService.setRefreshToken(userId, null, null);
     return { message: 'Logged out successfully' };
   }
 
-  async validateUser(userId: string) {
-    return this.userRepository.findOne({
-      where: { id: userId, isActive: true },
-    });
+  async changePassword(
+    userId: string,
+    dto: ChangePasswordDto,
+  ): Promise<MessageResponseDto> {
+    const user = await this.usersService.findByIdWithPassword(userId);
+    if (!user || !(await bcrypt.compare(dto.currentPassword, user.password))) {
+      throw new UnauthorizedException('Current password is incorrect');
+    }
+
+    // Also revokes the refresh token, so other sessions must log in again.
+    await this.usersService.updatePassword(
+      userId,
+      await bcrypt.hash(dto.newPassword, BCRYPT_ROUNDS),
+    );
+    return { message: 'Password changed successfully' };
   }
 
-  async updateProfile(userId: string, dto: UpdateProfileDto) {
-    const user = await this.userRepository.findOne({ where: { id: userId } });
-
-    if (!user) {
-      throw new BadRequestException('User not found');
-    }
-
-    // Prevent email updates
-    if (dto.email) {
-      throw new BadRequestException('Email cannot be updated');
-    }
-
-    // Validate password if being updated
-    if (dto.password) {
-      const passwordValidation = validatePassword(dto.password);
-      if (!passwordValidation.isValid) {
-        throw new BadRequestException({
-          message: 'Invalid password',
-          errors: passwordValidation.errors,
-        });
-      }
-      dto.password = await bcrypt.hash(dto.password, 10);
-    }
-
-    // Update all allowed fields
-    Object.assign(user, dto);
-    await this.userRepository.save(user);
-
-    return this.sanitizeUser(user);
-  }
-
-  private async generateTokens(user: User) {
-    const payload = {
+  private async issueTokens(user: User): Promise<AuthResponseDto> {
+    const accessPayload: AccessTokenPayload = {
       sub: user.id,
       email: user.email,
     };
-
-    // Generate short-lived access token (15 minutes)
-    const accessToken = this.jwtService.sign(payload, {
-      expiresIn: '15m',
+    const refreshPayload: RefreshTokenPayload = {
+      sub: user.id,
+      jti: randomUUID(),
+    };
+    const accessExpiresIn = this.config.get('JWT_ACCESS_EXPIRES_IN', {
+      infer: true,
     });
 
-    // Generate long-lived refresh token (7 days)
-    const refreshToken = this.jwtService.sign(payload, {
-      secret: process.env.JWT_REFRESH_SECRET || 'your-refresh-secret-key',
-      expiresIn: '7d',
-    });
+    const [accessToken, refreshToken] = await Promise.all([
+      // Secret and default expiry come from JwtModule configuration.
+      this.jwtService.signAsync(accessPayload),
+      this.jwtService.signAsync(refreshPayload, {
+        secret: this.config.get('JWT_REFRESH_SECRET', { infer: true }),
+        expiresIn: this.config.get('JWT_REFRESH_EXPIRES_IN', {
+          infer: true,
+        }),
+      }),
+    ]);
 
-    // Hash and store refresh token
-    const hashedRefreshToken = await bcrypt.hash(refreshToken, 10);
-    const refreshTokenExpiresAt = new Date();
-    refreshTokenExpiresAt.setDate(refreshTokenExpiresAt.getDate() + 7); // 7 days
-
-    await this.userRepository.update(
-      { id: user.id },
-      {
-        refreshToken: hashedRefreshToken,
-        refreshTokenExpiresAt,
-      },
+    const { exp } = this.jwtService.decode<{ exp: number }>(refreshToken);
+    await this.usersService.setRefreshToken(
+      user.id,
+      hashToken(refreshToken),
+      new Date(exp * 1000),
     );
 
     return {
       access_token: accessToken,
       refresh_token: refreshToken,
-      expires_in: '15m',
+      expires_in: accessExpiresIn,
       token_type: 'Bearer',
-      user: this.sanitizeUser(user),
+      user,
     };
-  }
-
-  private sanitizeUser(user: User) {
-    const { password, refreshToken, ...rest } = user;
-    return rest;
   }
 }

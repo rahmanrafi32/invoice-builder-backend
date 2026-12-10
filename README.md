@@ -172,48 +172,36 @@ This will start:
 
 ### Environment Variables
 
-Create a `.env` file in the root directory:
+Copy `.env.example` to `.env` and fill in the values:
 
-```env
-# Database Configuration
-DB_HOST=localhost
-DB_PORT=5432
-DB_USERNAME=admin
-DB_PASSWORD=invoice@pass
-DB_NAME=invoice_db
-DB_SYNCHRONIZE=false
-DB_LOGGING=false
-
-# JWT Configuration
-JWT_SECRET=your_super_secret_jwt_key_here
-JWT_EXPIRATION=3600
-JWT_REFRESH_SECRET=your_refresh_token_secret
-JWT_REFRESH_EXPIRATION=604800
-
-# Cloudinary Configuration
-CLOUDINARY_CLOUD_NAME=your_cloud_name
-CLOUDINARY_API_KEY=your_api_key
-CLOUDINARY_API_SECRET=your_api_secret
-
-# Application
-NODE_ENV=development
-APP_PORT=3000
-APP_URL=http://localhost:3000
-
-# Email Configuration (Optional)
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
-SMTP_USER=your_email@gmail.com
-SMTP_PASSWORD=your_app_password
+```bash
+cp .env.example .env
 ```
+
+All variables are validated at startup (`src/config/env.validation.ts`); the app refuses to boot
+if a required value is missing or malformed, so there are no insecure fallback secrets.
+
+| Variable | Required | Default | Notes |
+|---|---|---|---|
+| `NODE_ENV` | | `development` | `development` \| `production` \| `test` |
+| `PORT` | | `3000` | |
+| `CORS_ORIGINS` | recommended | any origin | Comma-separated allow-list |
+| `SWAGGER_ENABLED` | | `true` | Serves docs at `/api/docs` |
+| `JWT_SECRET`, `JWT_REFRESH_SECRET` | ✅ | | ≥ 32 chars each, must differ |
+| `JWT_ACCESS_EXPIRES_IN` / `JWT_REFRESH_EXPIRES_IN` | | `15m` / `7d` | |
+| `THROTTLE_TTL_MS` / `THROTTLE_LIMIT` | | `60000` / `100` | Global per-IP rate limit (auth endpoints: 10/min) |
+| `DATABASE_URL_MASTER` | ✅ in production | | TLS enforced |
+| `DATABASE_URL_SLAVE` | | | Optional read replica |
+| `DB_HOST`, `DB_USERNAME`, `DB_PASSWORD`, `DB_NAME` | ✅ outside production | | |
+| `DB_PORT` / `DB_SLAVE_PORT` | | `5432` / – | Replica is used only when `DB_SLAVE_PORT` is set |
+| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | ✅ | | |
 
 ### Database Configuration
 
-The application uses TypeORM with PostgreSQL. Configuration file: `src/config/typeorm.config.ts`
-
-Supported databases:
-- PostgreSQL (primary)
-- Can be extended with MySQL, MariaDB, etc.
+- Runtime: `src/config/database.config.ts` (entities are auto-loaded, `synchronize` is always off).
+- Migrations CLI: `src/database/data-source.ts` (always targets the primary).
+- When a replica is configured, TypeORM sends reads to it and writes/transactions to the primary.
+  Code paths that must read their own writes (e.g. invoice numbering) run inside a transaction.
 
 ---
 
@@ -275,176 +263,111 @@ The Swagger UI provides:
 
 ## 💾 Database Migrations
 
-### Create a New Migration
+Migrations live in `src/database/migrations/`.
 
 ```bash
-npm run migration:create -- -n add_new_column
-```
+# Create an empty migration
+npm run migration:create -- src/database/migrations/AddSomething
 
-This generates a new migration file in `src/migrations/`
+# Generate a migration from entity changes
+npm run migration:generate -- src/database/migrations/AddSomething
 
-### Generate Migration from Entities
-
-```bash
-npm run migration:generate -- -n generate_schema
-```
-
-Automatically creates migration based on entity changes
-
-### Run Pending Migrations
-
-```bash
+# Apply / revert / list (TypeScript sources, for development)
 npm run migration:run
-```
-
-### Revert Last Migration
-
-```bash
 npm run migration:revert
-```
-
-### View Migration Status
-
-```bash
 npm run migration:show
+
+# Apply compiled migrations (CI/CD, after `npm run build`)
+npm run migration:run:prod
 ```
 
 ---
 
 ## ✅ Testing
 
-### Unit Tests
-
 ```bash
-# Run all unit tests
-npm run test
-
-# Watch mode
-npm run test:watch
-
-# Debug mode
-npm run test:debug
+npm test            # unit tests (services, utils, env validation, PDF rendering)
+npm run test:e2e    # HTTP-level tests: real guards, pipes, interceptors, filter; mocked persistence
+npm run test:cov    # coverage report in coverage/
 ```
 
-### E2E Tests
-
-```bash
-# Run end-to-end tests
-npm run test:e2e
-```
-
-### Test Coverage
-
-```bash
-# Generate coverage report
-npm run test:cov
-```
-
-Coverage reports are generated in the `coverage/` directory.
+CI (`.github/workflows/ci.yml`) runs lint, format check, type check, unit + e2e tests and the build
+on every pull request; the deployment workflow runs the same gates before migrating and deploying.
 
 ---
 
 ## 📁 Project Structure
 
 ```
-invoice-builder-backend/
-├── src/
-│   ├── auth/                          # Authentication module
-│   │   ├── auth.controller.ts
-│   │   ├── auth.service.ts
-│   │   ├── auth.module.ts
-│   │   ├── guards/                    # JWT and Local guards
-│   │   ├── strategies/                # Passport strategies
-│   │   ├── decorators/                # Custom decorators
-│   │   ├── dto/                       # Request DTOs
-│   │   ├── entities/                  # User entity
-│   │   └── utils/                     # Password validation
-│   │
-│   ├── client/                        # Client management module
-│   │   ├── client.controller.ts
-│   │   ├── client.service.ts
-│   │   ├── client.module.ts
-│   │   ├── entities/
-│   │   └── dto/
-│   │
-│   ├── invoice/                       # Invoice management module
-│   │   ├── invoice.controller.ts
-│   │   ├── invoice.service.ts
-│   │   ├── invoice.module.ts
-│   │   ├── entities/
-│   │   ├── dto/
-│   │   └── utils/
-│   │
-│   ├── cloudinary/                    # Cloud storage integration
-│   │   ├── cloudinary.module.ts
-│   │   └── cloudinary.service.ts
-│   │
-│   ├── config/                        # Configuration factory
-│   │   ├── database.factory.ts
-│   │   ├── typeorm.config.ts
-│   │   └── cloudinary.config.ts
-│   │
-│   ├── migrations/                    # Database migrations
-│   │
-│   ├── app.module.ts                  # Root module
-│   ├── app.controller.ts
-│   ├── app.service.ts
-│   └── main.ts                        # Application entry point
-│
-├── docker-compose.yml                 # Container orchestration
-├── tsconfig.json                      # TypeScript config
-├── eslint.config.mjs                  # ESLint config
-├── package.json
-└── README.md
+src/
+├── main.ts                     # Bootstrap: Swagger, shutdown hooks, listen
+├── app.setup.ts                # Helmet, CORS, global ValidationPipe (shared with e2e tests)
+├── app.module.ts               # Root module + global guards/interceptors/filter (via DI)
+├── config/
+│   ├── env.validation.ts       # Typed, validated environment schema
+│   ├── database.config.ts      # TypeORM options (primary + optional replica)
+│   └── swagger.config.ts
+├── common/
+│   ├── decorators/             # @Public(), @CurrentUser()
+│   ├── dto/                    # Pagination query/response, message response
+│   ├── filters/                # AllExceptionsFilter (consistent error body, DB error mapping)
+│   ├── interceptors/           # LoggingInterceptor
+│   ├── transformers/           # NUMERIC -> number column transformer
+│   └── utils/
+├── database/
+│   ├── data-source.ts          # TypeORM CLI data source
+│   └── migrations/
+├── auth/                       # Register, login, refresh, logout, profile, change password
+│   ├── guards/                 # JwtAuthGuard (global, honours @Public), LocalAuthGuard
+│   ├── strategies/             # Passport JWT + local strategies
+│   ├── interfaces/             # JWT payload types
+│   └── dto/
+├── users/                      # User entity + UsersService (all user persistence)
+├── clients/                    # Client CRUD (soft delete / archive)
+├── invoices/                   # Invoice CRUD, numbering, InvoicePdfService (pdfmake)
+├── cloudinary/                 # Injectable Cloudinary client + upload/delete/url service
+├── health/                     # /health (liveness), /health/ready (DB readiness, Terminus)
+└── types/                      # Ambient typings for untyped packages
+test/
+└── app.e2e-spec.ts
 ```
+
+### Request pipeline
+
+1. **Helmet / CORS** (`app.setup.ts`)
+2. **ThrottlerGuard** (global) – per-IP rate limiting, stricter on credential endpoints
+3. **JwtAuthGuard** (global) – every route needs a Bearer token unless marked `@Public()`
+4. **ValidationPipe** (global) – whitelists and transforms DTOs
+5. **LoggingInterceptor** + **ClassSerializerInterceptor** – request logs; `@Exclude()`d fields
+   (password / refresh-token hashes) never leave the API
+6. **AllExceptionsFilter** – uniform error body; unique violations become `409`, unknown errors a
+   generic `500` (stack traces are logged, never returned)
 
 ---
 
 ## 🔧 Core Modules
 
-### Auth Module
-Handles user authentication and authorization:
-- User registration with complete profile setup
-- Login with JWT token generation
-- JWT refresh token mechanism
-- Password validation and bcrypt hashing
-- Bearer token authentication guard
-- Current user decorator for route handlers
+### Auth (`/auth`)
+- `POST /auth/register` (201), `POST /auth/login` (200), `POST /auth/refresh` (200), `POST /auth/logout` (200)
+- `GET /auth/profile`, `PUT /auth/profile` (email and password are not changeable here)
+- `PATCH /auth/password` – change password; requires the current password and revokes the refresh token
+- Access tokens are short-lived JWTs. Refresh tokens are rotated on every use and stored as a
+  SHA-256 digest, so a previously used refresh token is rejected.
 
-**Key Files:**
-- `auth.service.ts` - Authentication business logic
-- `jwt.strategy.ts` - JWT strategy implementation
-- `jwt.guard.ts` - Route protection guard
+### Clients (`/clients`)
+- CRUD with pagination (`page`, `limit` ≤ 100) and name search.
+- `DELETE` archives the client (soft delete) so existing invoices keep their history; archived
+  clients can no longer be read, updated or invoiced.
 
-### Client Module
-Manages client information:
-- CRUD operations for clients
-- Client contact and address information
-- Client-invoice relationships
+### Invoices (`/invoices`)
+- `POST` allocates the next per-user invoice number inside a transaction (row lock), renders the
+  PDF and uploads it to Cloudinary. If the PDF step fails, the invoice is rolled back.
+- `GET` supports `page`, `limit`, `search` (client name), `month` (`YYYY-MM`) and `clientId`.
+- Responses include `taxAmount`, `totalAmount`, `clientName`, `pdfPreviewUrl`, `pdfDownloadUrl`.
 
-**Key Files:**
-- `client.service.ts` - Client business logic
-- `client.entity.ts` - Database entity definition
-
-### Invoice Module
-Core invoice management system:
-- Create invoices with auto-generated numbers
-- List with pagination, search, and filtering
-- PDF generation and cloud storage
-- Automatic invoice number sequencing
-- Currency and payment terms configuration
-
-**Key Files:**
-- `invoice.service.ts` - Invoice business logic
-- `invoice.controller.ts` - API endpoints
-- `helper.utils.ts` - PDF and formatting utilities
-
-### Cloudinary Module
-Cloud storage and CDN integration:
-- File upload to Cloudinary
-- Automatic PDF generation
-- PDF preview and download URL generation
-- Secure file deletion
+### Cloudinary
+- Injectable, configured client (`CLOUDINARY` token) built from `ConfigService`.
+- Stores the Cloudinary `public_id` in `invoice.pdfPath`; legacy full URLs are still understood.
 
 ---
 
@@ -473,10 +396,9 @@ Grafana provides visual monitoring and alerting:
 ### Health Checks
 
 ```bash
-GET /health
+GET /health        # liveness: the process is up
+GET /health/ready  # readiness: database reachable (503 otherwise)
 ```
-
-Returns application health status and readiness.
 
 ---
 
@@ -605,26 +527,17 @@ The application can be deployed to:
 
 ## ❌ Error Handling
 
-The application implements global error handling:
+All errors go through `AllExceptionsFilter` and share one shape:
 
-```typescript
-// Custom HTTP exceptions are caught and formatted
+```json
 {
   "statusCode": 400,
-  "message": "Invalid input provided",
-  "timestamp": "2025-05-10T10:30:00Z"
+  "message": ["month must be in YYYY-MM or YYYY-MM-DD format"],
+  "error": "Bad Request",
+  "path": "/invoices",
+  "timestamp": "2025-05-10T10:30:00.000Z"
 }
 ```
-
-**Common HTTP Status Codes:**
-- `200` - OK
-- `201` - Created
-- `400` - Bad Request
-- `401` - Unauthorized
-- `403` - Forbidden
-- `404` - Not Found
-- `409` - Conflict
-- `500` - Internal Server Error
 
 ---
 

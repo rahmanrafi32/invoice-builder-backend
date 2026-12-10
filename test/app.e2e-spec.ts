@@ -1,0 +1,267 @@
+/**
+ * HTTP-level tests: real controllers, global guards, pipes, interceptors,
+ * exception filter and JWT/Passport strategies. Only persistence is mocked,
+ * so no database is needed.
+ */
+import { Logger } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
+import { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { ThrottlerModule } from '@nestjs/throttler';
+import * as bcrypt from 'bcrypt';
+import request from 'supertest';
+import type { App } from 'supertest/types';
+import { GLOBAL_PROVIDERS } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
+import { validateEnv } from '../src/config/env.validation';
+import { AuthModule } from '../src/auth/auth.module';
+import { ClientsModule } from '../src/clients/clients.module';
+import { InvoicesModule } from '../src/invoices/invoices.module';
+import { UsersService } from '../src/users/users.service';
+import { ClientsService } from '../src/clients/clients.service';
+import { InvoicesService } from '../src/invoices/invoices.service';
+import { User } from '../src/users/entities/user.entity';
+import { Client } from '../src/clients/entities/client.entity';
+import { Invoice } from '../src/invoices/entities/invoice.entity';
+
+const env = {
+  NODE_ENV: 'test',
+  JWT_SECRET: 'a'.repeat(32),
+  JWT_REFRESH_SECRET: 'b'.repeat(32),
+  DB_HOST: 'localhost',
+  DB_USERNAME: 'test',
+  DB_PASSWORD: 'test',
+  DB_NAME: 'test',
+  CLOUDINARY_CLOUD_NAME: 'test',
+  CLOUDINARY_API_KEY: 'test',
+  CLOUDINARY_API_SECRET: 'test',
+  CORS_ORIGINS: 'http://localhost:5173',
+};
+
+describe('HTTP API (e2e)', () => {
+  let app: NestExpressApplication;
+  let http: App;
+  let token: string;
+
+  const passwordHash = bcrypt.hashSync('SecurePass123!', 4);
+  const user = Object.assign(new User(), {
+    id: '0b6f6a4e-3f1d-4c55-9c3a-2f2b1f6f7a10',
+    email: 'john@example.com',
+    name: 'John',
+    isActive: true,
+    // Simulates a hash accidentally loaded onto the entity: must never be serialized.
+    password: passwordHash,
+    refreshToken: 'stored-hash',
+  });
+
+  const users = {
+    findActiveById: jest.fn().mockResolvedValue(user),
+    findByEmailWithPassword: jest.fn(),
+    setRefreshToken: jest.fn(),
+    updateProfile: jest.fn().mockResolvedValue(user),
+  };
+  const clients = {
+    findAll: jest.fn().mockResolvedValue({
+      data: [],
+      total: 0,
+      page: 1,
+      limit: 10,
+      totalPages: 0,
+    }),
+  };
+  const invoices = {
+    findAll: jest.fn().mockResolvedValue({
+      data: [],
+      total: 0,
+      page: 1,
+      limit: 10,
+      totalPages: 0,
+    }),
+    create: jest.fn().mockResolvedValue({ id: 'x' }),
+  };
+
+  beforeAll(async () => {
+    Logger.overrideLogger(false);
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        ConfigModule.forRoot({
+          isGlobal: true,
+          ignoreEnvFile: true,
+          validate: () => validateEnv(env),
+        }),
+        ThrottlerModule.forRoot([{ ttl: 60_000, limit: 1000 }]),
+        AuthModule,
+        ClientsModule,
+        InvoicesModule,
+      ],
+      providers: GLOBAL_PROVIDERS,
+    })
+      .overrideProvider(getRepositoryToken(User))
+      .useValue({})
+      .overrideProvider(getRepositoryToken(Client))
+      .useValue({})
+      .overrideProvider(getRepositoryToken(Invoice))
+      .useValue({})
+      .overrideProvider(UsersService)
+      .useValue(users)
+      .overrideProvider(ClientsService)
+      .useValue(clients)
+      .overrideProvider(InvoicesService)
+      .useValue(invoices)
+      .compile();
+
+    app = moduleRef.createNestApplication<NestExpressApplication>();
+    configureApp(app);
+    await app.init();
+    http = app.getHttpServer() as App;
+    token = moduleRef.get(JwtService).sign({ sub: user.id, email: user.email });
+  });
+
+  afterAll(() => app.close());
+  beforeEach(() => jest.clearAllMocks());
+
+  const auth = () => ({ Authorization: `Bearer ${token}` });
+
+  describe('authentication', () => {
+    it('rejects protected routes without a token, with a consistent error body', async () => {
+      const res = await request(http).get('/clients').expect(401);
+      expect(res.body).toMatchObject({
+        statusCode: 401,
+        message: 'Unauthorized',
+        error: 'Unauthorized',
+        path: '/clients',
+      });
+      expect(res.body.timestamp).toBeDefined();
+    });
+
+    it('rejects an invalid token', () =>
+      request(http)
+        .get('/clients')
+        .set('Authorization', 'Bearer nope')
+        .expect(401));
+
+    it('logs in with valid credentials (200) without leaking secrets', async () => {
+      users.findByEmailWithPassword.mockResolvedValue({
+        ...user,
+        password: passwordHash,
+      });
+      const res = await request(http)
+        .post('/auth/login')
+        .send({ email: user.email, password: 'SecurePass123!' })
+        .expect(200);
+
+      expect(res.body.access_token).toBeDefined();
+      expect(res.body.refresh_token).toBeDefined();
+      expect(res.body.user.email).toBe(user.email);
+      expect(res.body.user).not.toHaveProperty('password');
+      expect(res.body.user).not.toHaveProperty('refreshToken');
+    });
+
+    it('rejects invalid credentials with 401', async () => {
+      users.findByEmailWithPassword.mockResolvedValue(null);
+      await request(http)
+        .post('/auth/login')
+        .send({ email: user.email, password: 'wrong' })
+        .expect(401);
+    });
+
+    it('validates the refresh body', () =>
+      request(http)
+        .post('/auth/refresh')
+        .send({ refresh_token: 'not-a-jwt' })
+        .expect(400));
+  });
+
+  describe('serialization', () => {
+    it('never returns password or refresh token hashes', async () => {
+      const res = await request(http)
+        .get('/auth/profile')
+        .set(auth())
+        .expect(200);
+      expect(res.body.email).toBe(user.email);
+      expect(res.body).not.toHaveProperty('password');
+      expect(res.body).not.toHaveProperty('refreshToken');
+    });
+  });
+
+  describe('validation', () => {
+    it('strips email/password from profile updates', async () => {
+      await request(http)
+        .put('/auth/profile')
+        .set(auth())
+        .send({ name: 'Jane', email: 'hacker@x.com', password: 'x' })
+        .expect(200);
+      expect(users.updateProfile).toHaveBeenCalledWith(user.id, {
+        name: 'Jane',
+      });
+    });
+
+    it('converts and bounds pagination params', async () => {
+      await request(http)
+        .get('/clients?page=2&limit=5&search=%20acme%20')
+        .set(auth())
+        .expect(200);
+      const query = clients.findAll.mock.calls[0][1];
+      expect(query).toMatchObject({
+        page: 2,
+        limit: 5,
+        search: 'acme',
+        skip: 5,
+      });
+
+      await request(http).get('/clients?limit=1000').set(auth()).expect(400);
+      await request(http).get('/clients?page=0').set(auth()).expect(400);
+    });
+
+    it('accepts the empty filters the frontend sends', async () => {
+      await request(http)
+        .get('/invoices?page=1&limit=10&month=')
+        .set(auth())
+        .expect(200);
+      await request(http)
+        .get('/invoices?month=2025-04')
+        .set(auth())
+        .expect(200);
+      expect(invoices.findAll.mock.calls[1][1]).toMatchObject({
+        month: '2025-04',
+      });
+    });
+
+    it('rejects malformed ids and payloads', async () => {
+      await request(http).get('/invoices/not-a-uuid').set(auth()).expect(400);
+      await request(http)
+        .post('/invoices')
+        .set(auth())
+        .send({ clientId: user.id, amount: -5, month: 'April' })
+        .expect(400);
+    });
+
+    it('accepts a valid invoice payload', async () => {
+      await request(http)
+        .post('/invoices')
+        .set(auth())
+        .send({ clientId: user.id, amount: 5000, month: '2025-04' })
+        .expect(201);
+      expect(invoices.create).toHaveBeenCalledWith(
+        expect.objectContaining({ id: user.id }),
+        expect.objectContaining({ amount: 5000, month: '2025-04' }),
+      );
+    });
+  });
+
+  describe('security headers', () => {
+    it('sets helmet headers and CORS for allowed origins', async () => {
+      const res = await request(http)
+        .get('/clients')
+        .set(auth())
+        .set('Origin', 'http://localhost:5173')
+        .expect(200);
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+      expect(res.headers['access-control-allow-origin']).toBe(
+        'http://localhost:5173',
+      );
+    });
+  });
+});

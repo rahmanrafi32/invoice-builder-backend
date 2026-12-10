@@ -1,0 +1,15 @@
+{
+  "moduleFileExtensions": ["js", "json", "ts"],
+  "rootDir": ".",
+  "testEnvironment": "node",
+  "testRegex": ".int-spec.ts$",
+  "testTimeout": 60000,
+  "maxWorkers": 1,
+  "transform": {
+    "^.+\\.ts$": "ts-jest",
+    "node_modules/.+\\.m?js$": "<rootDir>/esm-to-cjs.transformer.js"
+  },
+  "transformIgnorePatterns": [
+    "/node_modules/(?!.*/node_modules/)(?!(fontkit|restructure|unicode-properties|unicode-trie|dfa|brotli|png-js|linebreak|@noble)/)"
+  ]
+}

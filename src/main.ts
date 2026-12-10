@@ -1,59 +1,29 @@
-import 'reflect-metadata';
-import { NestFactory } from '@nestjs/core';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
-import { AppModule } from './app.module';
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ValidationPipe } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
+import { AppModule } from './app.module';
+import { configureApp } from './app.setup';
+import { EnvironmentVariables } from './config/env.validation';
+import { setupSwagger, SWAGGER_PATH } from './config/swagger.config';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-    }),
-  );
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const config =
+    app.get<ConfigService<EnvironmentVariables, true>>(ConfigService);
+  const logger = new Logger('Bootstrap');
 
-  app.enableCors({});
+  configureApp(app);
+  app.enableShutdownHooks();
 
-  const config = new DocumentBuilder()
-    .setTitle('Invoice Builder API')
-    .setDescription(
-      'Invoice generation API with authentication, client management, and PDF export',
-    )
-    .setVersion('1.0.0')
-    .addTag('Auth', 'User authentication and profile management')
-    .addTag('Clients', 'Client/recipient management')
-    .addTag('Invoices', 'Invoice creation and management')
-    .addBearerAuth(
-      {
-        type: 'http',
-        scheme: 'bearer',
-        bearerFormat: 'JWT',
-        description: 'Enter JWT token',
-      },
-      'jwt',
-    )
-    .addServer('http://localhost:3000', 'Development')
-    .addServer('https://api.invoicebuilder.com', 'Production')
-    .build();
+  if (config.get('SWAGGER_ENABLED', { infer: true })) {
+    setupSwagger(app);
+    logger.log(`Swagger docs available at /${SWAGGER_PATH}`);
+  }
 
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('api/docs', app, document, {
-    swaggerOptions: {
-      persistAuthorization: true,
-      tagsSorter: 'alpha',
-      operationsSorter: 'method',
-    },
-    customCss: '.topbar { display: none }',
-  });
-
-  const configService = app.get(ConfigService);
-  const port = configService.get<number>('PORT', 3000);
-
+  const port = config.get('PORT', { infer: true });
   await app.listen(port);
-  console.log(`Application is running on: http://localhost:${port}`);
-  console.log(
-    `Swagger API docs available at: http://localhost:${port}/api/docs`,
-  );
+  logger.log(`Application is running on port ${port}`);
 }
+
 void bootstrap();

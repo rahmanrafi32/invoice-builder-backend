@@ -1,18 +1,13 @@
-import { IsEmail, IsString } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
+/**
+ * Documents the login body. Credentials are validated by `LocalStrategy`
+ * (which runs inside `LocalAuthGuard`, before pipes).
+ */
 export class LoginDto {
-  @ApiProperty({
-    description: 'User email address',
-    example: 'john@example.com',
-  })
-  @IsEmail()
+  @ApiProperty({ example: 'john@example.com' })
   email: string;
 
-  @ApiProperty({
-    description: 'User password',
-    example: 'SecurePass123!',
-  })
-  @IsString()
+  @ApiProperty({ example: 'SecurePass123!' })
   password: string;
 }

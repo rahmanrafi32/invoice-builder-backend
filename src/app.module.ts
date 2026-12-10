@@ -1,31 +1,42 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { AppController } from './app.controller';
-import { AppService } from './app.service';
-import { InvoicesModule } from './invoice/invoice.module';
-import { CloudinaryModule } from './cloudinary/cloudinary.module';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { EnvironmentVariables, validateEnv } from './config/env.validation';
+import { databaseConfigFactory } from './config/database.config';
 import { AuthModule } from './auth/auth.module';
-import { ClientModule } from './client/client.module';
-import { getDatabaseConfig } from './config/database.factory';
+import { UsersModule } from './users/users.module';
+import { ClientsModule } from './clients/clients.module';
+import { InvoicesModule } from './invoices/invoices.module';
+import { HealthModule } from './health/health.module';
+import { GLOBAL_PROVIDERS } from './app.providers';
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-      envFilePath: '.env',
+      cache: true,
+      validate: validateEnv,
     }),
     TypeOrmModule.forRootAsync({
-      imports: [ConfigModule],
-      useFactory: getDatabaseConfig,
       inject: [ConfigService],
+      useFactory: databaseConfigFactory,
+    }),
+    ThrottlerModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService<EnvironmentVariables, true>) => [
+        {
+          ttl: config.get('THROTTLE_TTL_MS', { infer: true }),
+          limit: config.get('THROTTLE_LIMIT', { infer: true }),
+        },
+      ],
     }),
     AuthModule,
-    ClientModule,
+    UsersModule,
+    ClientsModule,
     InvoicesModule,
-    CloudinaryModule,
+    HealthModule,
   ],
-  controllers: [AppController],
-  providers: [AppService],
+  providers: GLOBAL_PROVIDERS,
 })
 export class AppModule {}

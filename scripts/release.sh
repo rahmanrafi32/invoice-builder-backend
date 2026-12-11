@@ -20,7 +20,6 @@ set -euo pipefail
 SERVICE="invoice-api"
 KEEP_RELEASES=5
 UNIT_PATH="/etc/systemd/system/$SERVICE.service"
-HEALTH_URL="http://127.0.0.1:${PORT:-3000}/health/ready"
 
 # This file lives in <app-root>/releases/<name>/scripts/, whichever way it is called.
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,6 +37,16 @@ main() {
   esac
 }
 
+# A release that fails to activate is deleted, so `rollback` can never pick it
+# and it doesn't take one of the KEEP_RELEASES places.
+DISCARD=""
+discard_failed_release() {
+  if [[ -n "$DISCARD" ]]; then
+    rm -rf -- "$DISCARD"
+    echo "!! Deleted the failed release $(basename "$DISCARD")" >&2
+  fi
+}
+
 # Migrate, switch `current` to the new release, restart and health-check.
 # If the new release is unhealthy, switch back to the previous one.
 activate() {
@@ -45,7 +54,12 @@ activate() {
   new="$(cd -P "${1:?Usage: release.sh activate <release-dir>}" && pwd)"
   previous="$(live_release)"
 
+  [[ "$(dirname "$new")" == "$APP_ROOT/releases" ]] || fail "$new is not in $APP_ROOT/releases"
   [[ -f "$new/dist/main.js" ]] || fail "$new is not a release (no dist/main.js)"
+  if [[ "$new" != "$previous" ]]; then
+    DISCARD="$new"
+    trap discard_failed_release EXIT
+  fi
   [[ -f "$APP_ROOT/.env" ]] || fail "Missing $APP_ROOT/.env (see DEPLOYMENT.md, step 5)"
 
   echo "==> Activating $(basename "$new")"
@@ -65,6 +79,7 @@ activate() {
 
   switch_to "$new"
   if restart_and_check; then
+    DISCARD=""
     prune
     echo "==> Deploy OK: $(basename "$new") is live"
     return 0
@@ -74,6 +89,9 @@ activate() {
     echo "==> Rolling back to $(basename "$previous")"
     switch_to "$previous"
     restart_and_check || echo "!! The previous release is not healthy either"
+  else
+    # First deploy: there's nothing to go back to, and this release is deleted.
+    rm -f "$APP_ROOT/current"
   fi
   fail "Release $(basename "$new") failed its health check"
 }
@@ -134,20 +152,41 @@ switch_to() {
 }
 
 restart_and_check() {
+  local url
+  url="$(health_url)"
   echo "==> Restarting $SERVICE"
   # Clear systemd's "start request repeated too quickly" lock left by an earlier crash loop.
   sudo systemctl reset-failed "$SERVICE" 2>/dev/null || true
   sudo systemctl restart "$SERVICE" || true
-  echo "==> Health check ($HEALTH_URL)"
+  echo "==> Health check ($url)"
   for _ in $(seq 1 30); do
-    if curl -fsS "$HEALTH_URL" >/dev/null 2>&1; then
+    if curl -fsS "$url" >/dev/null 2>&1; then
       return 0
     fi
     sleep 2
   done
-  echo "!! Not healthy after 60s. Recent logs:"
-  sudo journalctl -u "$SERVICE" -n 50 --no-pager || true
+  echo "!! Not healthy after 60s."
+  show_logs
   return 1
+}
+
+# The app's logs can hold user data. A deploy's output ends up in the GitHub Actions
+# log, which is public for a public repository, so the logs are printed only when a
+# person runs this in a terminal on the VM.
+show_logs() {
+  if [[ -t 1 ]]; then
+    echo "!! Recent logs:"
+    sudo journalctl -u "$SERVICE" -n 50 --no-pager || true
+  else
+    echo "!! See the app's logs on the VM: journalctl -u $SERVICE -n 100 --no-pager"
+  fi
+}
+
+# The app listens on PORT from the shared .env (3000 if unset).
+health_url() {
+  local port
+  port="$(grep -E '^PORT=' "$APP_ROOT/.env" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d "\"' \r" || true)"
+  echo "http://127.0.0.1:${port:-3000}/health/ready"
 }
 
 # Delete old releases, keeping the newest KEEP_RELEASES and always the live one.

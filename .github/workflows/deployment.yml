@@ -7,7 +7,7 @@ on:
   push:
     branches:
       - master
-  workflow_dispatch: # Actions tab -> "Deploy to Azure VM" -> Run workflow (redeploy a branch)
+  workflow_dispatch: # Actions tab -> "Deploy to Azure VM" -> Run workflow (redeploys master; other branches are only tested and built)
 
 concurrency:
   group: deploy-production
@@ -103,6 +103,8 @@ jobs:
   deploy:
     name: Deploy to VM
     needs: build
+    # Only master reaches production, even when Run workflow is started on another branch.
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     environment: production
     env:

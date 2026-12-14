@@ -10,8 +10,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# A branch of this repository is already checked by its push, so a pull request
+# from it would run everything twice: the jobs run on pull_request only for forks.
 jobs:
   verify:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -31,6 +34,7 @@ jobs:
 
   # Runs migrations (up/down/up) and the API against a real PostgreSQL.
   integration:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     services:
       postgres:

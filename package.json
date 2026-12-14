@@ -50,6 +50,7 @@
     "class-validator": "^0.14.4",
     "cloudinary": "^2.9.0",
     "dayjs": "^1.11.19",
+    "dotenv": "^17.4.1",
     "fontkit": "^3.0.0",
     "helmet": "^9.0.0",
     "passport": "^0.7.0",

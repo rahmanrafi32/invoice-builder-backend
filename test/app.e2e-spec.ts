@@ -82,6 +82,8 @@ describe('HTTP API (e2e)', () => {
       totalPages: 0,
     }),
     create: jest.fn().mockResolvedValue({ id: 'x' }),
+    markPaid: jest.fn().mockResolvedValue({ id: 'x' }),
+    markUnpaid: jest.fn().mockResolvedValue({ id: 'x' }),
   };
 
   const idempotency = {
@@ -260,6 +262,79 @@ describe('HTTP API (e2e)', () => {
         expect.objectContaining({ id: user.id }),
         expect.objectContaining({ amount: 5000, month: '2025-04' }),
       );
+    });
+  });
+
+  describe('payment', () => {
+    const paymentUrl = `/invoices/${user.id}/payment`;
+
+    it('marks paid with a payment advice sent as multipart/form-data', async () => {
+      await request(http)
+        .post(paymentUrl)
+        .set(auth())
+        .attach('paymentAdvice', Buffer.from('%PDF-1.7'), 'advice.pdf')
+        .expect(200);
+      expect(invoices.markPaid).toHaveBeenCalledWith(
+        user.id,
+        user.id,
+        undefined,
+        expect.objectContaining({ buffer: Buffer.from('%PDF-1.7'), size: 8 }),
+      );
+    });
+
+    it('marks paid without a payment advice', async () => {
+      await request(http).post(paymentUrl).set(auth()).expect(200);
+      expect(invoices.markPaid).toHaveBeenCalledWith(
+        user.id,
+        user.id,
+        undefined,
+        undefined,
+      );
+    });
+
+    it('passes the payment date sent as a form field', async () => {
+      await request(http)
+        .post(paymentUrl)
+        .set(auth())
+        .field('paidAt', '2026-12-01')
+        .attach('paymentAdvice', Buffer.from('%PDF-1.7'), 'advice.pdf')
+        .expect(200);
+      expect(invoices.markPaid).toHaveBeenCalledWith(
+        user.id,
+        user.id,
+        '2026-12-01',
+        expect.objectContaining({ size: 8 }),
+      );
+    });
+
+    it('rejects files over 10 MB, malformed dates and extra form fields', async () => {
+      await request(http)
+        .post(paymentUrl)
+        .set(auth())
+        .attach('paymentAdvice', Buffer.alloc(10 * 1024 * 1024 + 1), 'big.pdf')
+        .expect(413);
+      await request(http)
+        .post(paymentUrl)
+        .set(auth())
+        .attach('other', Buffer.from('%PDF-1.7'), 'advice.pdf')
+        .expect(400);
+      await request(http)
+        .post(paymentUrl)
+        .set(auth())
+        .field('paidAt', '14/12/2026')
+        .expect(400);
+      await request(http)
+        .post(paymentUrl)
+        .set(auth())
+        .field('paidAt', '2026-12-01')
+        .field('note', 'x')
+        .expect(400);
+      expect(invoices.markPaid).not.toHaveBeenCalled();
+    });
+
+    it('marks unpaid', async () => {
+      await request(http).delete(paymentUrl).set(auth()).expect(200);
+      expect(invoices.markUnpaid).toHaveBeenCalledWith(user.id, user.id);
     });
   });
 

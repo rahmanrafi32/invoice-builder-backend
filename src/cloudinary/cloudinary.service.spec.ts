@@ -98,6 +98,34 @@ describe('CloudinaryService', () => {
     });
   });
 
+  describe('uploadFile', () => {
+    it('uploads privately with the given folder and format', async () => {
+      uploadResults.push([
+        undefined,
+        { public_id: 'payment-advices/inv-1_1.png' },
+      ]);
+
+      await expect(
+        service.uploadFile(Buffer.from('png'), {
+          fileName: 'inv-1_1',
+          folder: 'payment-advices',
+          format: 'png',
+        }),
+      ).resolves.toEqual({
+        publicId: 'payment-advices/inv-1_1.png',
+        deliveryType: 'authenticated',
+      });
+      expect(uploadStream.mock.calls[0][0]).toMatchObject({
+        resource_type: 'raw',
+        type: 'authenticated',
+        folder: 'payment-advices',
+        public_id: 'inv-1_1',
+        format: 'png',
+        overwrite: false,
+      });
+    });
+  });
+
   describe('getFileLinks', () => {
     it('returns signed, expiring links for private files', () => {
       const before = Date.now();

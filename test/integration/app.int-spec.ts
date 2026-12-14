@@ -77,7 +77,7 @@ function fakeCloudinary() {
           uploads.push(options);
           const failure = failures.shift();
           if (failure) return callback(failure);
-          const publicId = `${options.folder}/${options.public_id}.pdf`;
+          const publicId = `${options.folder}/${options.public_id}.${options.format}`;
           files.set(publicId, { buffer, type: options.type });
           callback(undefined, { public_id: publicId });
         },
@@ -426,6 +426,75 @@ describe('API against PostgreSQL (integration)', () => {
         /res\.cloudinary\.com\/test-cloud\/raw\/upload\//,
       );
       expect(res.body.pdfUrlExpiresAt).toBeNull();
+    });
+
+    it('marks paid with a private payment advice, and back to unpaid', async () => {
+      const created = await createInvoice(asA(), {
+        ...body(),
+        month: '2026-12',
+      }).expect(201);
+      const paymentUrl = `/invoices/${created.body.id}/payment`;
+      expect(created.body).toMatchObject({ paidAt: null, paymentAdvice: null });
+
+      // Content decides the type, not the file name.
+      await request(http)
+        .post(paymentUrl)
+        .set(asA())
+        .attach('paymentAdvice', Buffer.from('<html>'), 'advice.pdf')
+        .expect(415);
+
+      const png = Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1,
+      ]);
+      const paid = await request(http)
+        .post(paymentUrl)
+        .set(asA())
+        .field('paidAt', '2026-12-05')
+        .attach('paymentAdvice', png, 'advice.png')
+        .expect(200);
+      expect(paid.body.paidAt).toBe('2026-12-05');
+      const download = new URL(paid.body.paymentAdvice.downloadUrl as string);
+      expect(download.searchParams.get('type')).toBe('authenticated');
+      expect(download.searchParams.get('target_filename')).toBe(
+        'payment_advice_December_2026.png',
+      );
+      expect(paid.body).not.toHaveProperty('paymentAdvicePath');
+
+      const [row] = await dataSource.query<
+        { paidAt: string; paymentAdvicePath: string }[]
+      >(
+        `SELECT "paidAt"::text AS "paidAt", "paymentAdvicePath" FROM "invoice" WHERE "id" = $1`,
+        [created.body.id],
+      );
+      expect(row.paidAt).toBe('2026-12-05');
+      const stored = cloudinary.files.get(row.paymentAdvicePath)!;
+      expect(row.paymentAdvicePath).toMatch(/^payment-advices\/.+\.png$/);
+      expect(stored).toEqual({ buffer: png, type: 'authenticated' });
+
+      // Paid state is visible when listing, and to its owner only.
+      const list = await request(http)
+        .get('/invoices?month=2026-12')
+        .set(asA())
+        .expect(200);
+      expect(list.body.data[0].paidAt).toBe(paid.body.paidAt);
+      await request(http).post(paymentUrl).set(asB()).expect(404);
+
+      await request(http).post(paymentUrl).set(asA()).expect(409);
+
+      const unpaid = await request(http)
+        .delete(paymentUrl)
+        .set(asA())
+        .expect(200);
+      expect(unpaid.body).toMatchObject({ paidAt: null, paymentAdvice: null });
+      expect(cloudinary.files.has(row.paymentAdvicePath)).toBe(false);
+      await request(http).delete(paymentUrl).set(asA()).expect(409);
+
+      // Paid without an advice; deleting the invoice removes any advice too.
+      await request(http).post(paymentUrl).set(asA()).expect(200);
+      await request(http)
+        .delete(`/invoices/${created.body.id}`)
+        .set(asA())
+        .expect(200);
     });
 
     it('deletes the invoice and its PDF', async () => {

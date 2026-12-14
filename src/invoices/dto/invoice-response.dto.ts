@@ -93,10 +93,10 @@ export class InvoiceResponseDto {
 
   @ApiPropertyOptional({
     nullable: true,
-    type: Date,
-    description: 'When the invoice was marked as paid; null while unpaid',
+    example: '2026-12-14',
+    description: 'Date the invoice was paid (`YYYY-MM-DD`); null while unpaid',
   })
-  paidAt: Date | null;
+  paidAt: string | null;
 
   @ApiPropertyOptional({
     nullable: true,

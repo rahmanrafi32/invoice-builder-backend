@@ -277,6 +277,7 @@ describe('HTTP API (e2e)', () => {
       expect(invoices.markPaid).toHaveBeenCalledWith(
         user.id,
         user.id,
+        undefined,
         expect.objectContaining({ buffer: Buffer.from('%PDF-1.7'), size: 8 }),
       );
     });
@@ -287,10 +288,26 @@ describe('HTTP API (e2e)', () => {
         user.id,
         user.id,
         undefined,
+        undefined,
       );
     });
 
-    it('rejects files over 10 MB and unexpected form fields', async () => {
+    it('passes the payment date sent as a form field', async () => {
+      await request(http)
+        .post(paymentUrl)
+        .set(auth())
+        .field('paidAt', '2026-12-01')
+        .attach('paymentAdvice', Buffer.from('%PDF-1.7'), 'advice.pdf')
+        .expect(200);
+      expect(invoices.markPaid).toHaveBeenCalledWith(
+        user.id,
+        user.id,
+        '2026-12-01',
+        expect.objectContaining({ size: 8 }),
+      );
+    });
+
+    it('rejects files over 10 MB, malformed dates and extra form fields', async () => {
       await request(http)
         .post(paymentUrl)
         .set(auth())
@@ -304,6 +321,12 @@ describe('HTTP API (e2e)', () => {
       await request(http)
         .post(paymentUrl)
         .set(auth())
+        .field('paidAt', '14/12/2026')
+        .expect(400);
+      await request(http)
+        .post(paymentUrl)
+        .set(auth())
+        .field('paidAt', '2026-12-01')
         .field('note', 'x')
         .expect(400);
       expect(invoices.markPaid).not.toHaveBeenCalled();

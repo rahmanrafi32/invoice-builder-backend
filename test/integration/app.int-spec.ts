@@ -446,15 +446,13 @@ describe('API against PostgreSQL (integration)', () => {
       const png = Buffer.from([
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1,
       ]);
-      const before = Date.now();
       const paid = await request(http)
         .post(paymentUrl)
         .set(asA())
+        .field('paidAt', '2026-12-05')
         .attach('paymentAdvice', png, 'advice.png')
         .expect(200);
-      expect(
-        new Date(paid.body.paidAt as string).getTime(),
-      ).toBeGreaterThanOrEqual(before - 1000);
+      expect(paid.body.paidAt).toBe('2026-12-05');
       const download = new URL(paid.body.paymentAdvice.downloadUrl as string);
       expect(download.searchParams.get('type')).toBe('authenticated');
       expect(download.searchParams.get('target_filename')).toBe(
@@ -463,11 +461,12 @@ describe('API against PostgreSQL (integration)', () => {
       expect(paid.body).not.toHaveProperty('paymentAdvicePath');
 
       const [row] = await dataSource.query<
-        { paidAt: Date; paymentAdvicePath: string }[]
-      >(`SELECT "paidAt", "paymentAdvicePath" FROM "invoice" WHERE "id" = $1`, [
-        created.body.id,
-      ]);
-      expect(row.paidAt.toISOString()).toBe(paid.body.paidAt);
+        { paidAt: string; paymentAdvicePath: string }[]
+      >(
+        `SELECT "paidAt"::text AS "paidAt", "paymentAdvicePath" FROM "invoice" WHERE "id" = $1`,
+        [created.body.id],
+      );
+      expect(row.paidAt).toBe('2026-12-05');
       const stored = cloudinary.files.get(row.paymentAdvicePath)!;
       expect(row.paymentAdvicePath).toMatch(/^payment-advices\/.+\.png$/);
       expect(stored).toEqual({ buffer: png, type: 'authenticated' });

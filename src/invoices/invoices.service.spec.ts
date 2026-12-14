@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   InternalServerErrorException,
   UnsupportedMediaTypeException,
@@ -199,14 +200,13 @@ describe('InvoicesService', () => {
       deliveryType: 'authenticated',
     };
 
-    it('marks an invoice as paid without a payment advice', async () => {
+    it('marks an invoice as paid today without a payment advice', async () => {
       invoicesRepository.findOne.mockResolvedValue(unpaid());
       updateExecute.mockResolvedValue({ affected: 1 });
 
-      const before = Date.now();
       const result = await service.markPaid(user.id, 'inv-1');
 
-      expect(result.paidAt!.getTime()).toBeGreaterThanOrEqual(before);
+      expect(result.paidAt).toBe(new Date().toISOString().slice(0, 10));
       expect(result.paymentAdvice).toBeNull();
       expect(cloudinary.uploadFile).not.toHaveBeenCalled();
       expect(updateSet).toHaveBeenCalledWith({
@@ -220,12 +220,40 @@ describe('InvoicesService', () => {
       );
     });
 
+    it('records the chosen payment date', async () => {
+      invoicesRepository.findOne.mockResolvedValue(unpaid());
+      updateExecute.mockResolvedValue({ affected: 1 });
+
+      const result = await service.markPaid(user.id, 'inv-1', '2026-11-30');
+
+      expect(result.paidAt).toBe('2026-11-30');
+      expect(updateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ paidAt: '2026-11-30' }),
+      );
+    });
+
+    it.each(['2026-02-30', '2099-01-01'])(
+      'rejects the payment date %s before doing anything',
+      async (date) => {
+        await expect(
+          service.markPaid(user.id, 'inv-1', date, pdfUpload),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(invoicesRepository.findOne).not.toHaveBeenCalled();
+        expect(cloudinary.uploadFile).not.toHaveBeenCalled();
+      },
+    );
+
     it('stores the payment advice privately and returns links named after the month', async () => {
       invoicesRepository.findOne.mockResolvedValue(unpaid());
       cloudinary.uploadFile.mockResolvedValue(advice);
       updateExecute.mockResolvedValue({ affected: 1 });
 
-      const result = await service.markPaid(user.id, 'inv-1', pdfUpload);
+      const result = await service.markPaid(
+        user.id,
+        'inv-1',
+        undefined,
+        pdfUpload,
+      );
 
       expect(cloudinary.uploadFile).toHaveBeenCalledWith(pdfUpload.buffer, {
         fileName: expect.stringMatching(/^inv-1_\d+$/) as string,
@@ -250,7 +278,7 @@ describe('InvoicesService', () => {
       invoicesRepository.findOne.mockResolvedValue(unpaid());
 
       await expect(
-        service.markPaid(user.id, 'inv-1', {
+        service.markPaid(user.id, 'inv-1', undefined, {
           buffer: Buffer.from('<html>'),
           size: 6,
         }),
@@ -261,11 +289,11 @@ describe('InvoicesService', () => {
 
     it('returns 409 for an invoice that is already paid', async () => {
       invoicesRepository.findOne.mockResolvedValue(
-        Object.assign(unpaid(), { paidAt: new Date() }),
+        Object.assign(unpaid(), { paidAt: '2026-12-10' }),
       );
 
       await expect(
-        service.markPaid(user.id, 'inv-1', pdfUpload),
+        service.markPaid(user.id, 'inv-1', undefined, pdfUpload),
       ).rejects.toBeInstanceOf(ConflictException);
       expect(cloudinary.uploadFile).not.toHaveBeenCalled();
     });
@@ -276,7 +304,7 @@ describe('InvoicesService', () => {
       updateExecute.mockResolvedValue({ affected: 0 });
 
       await expect(
-        service.markPaid(user.id, 'inv-1', pdfUpload),
+        service.markPaid(user.id, 'inv-1', undefined, pdfUpload),
       ).rejects.toBeInstanceOf(ConflictException);
       expect(cloudinary.deleteFile).toHaveBeenCalledWith(advice);
     });
@@ -286,7 +314,7 @@ describe('InvoicesService', () => {
       cloudinary.uploadFile.mockRejectedValue(new Error('network'));
 
       await expect(
-        service.markPaid(user.id, 'inv-1', pdfUpload),
+        service.markPaid(user.id, 'inv-1', undefined, pdfUpload),
       ).rejects.toBeInstanceOf(InternalServerErrorException);
       expect(updateExecute).not.toHaveBeenCalled();
     });
@@ -295,7 +323,7 @@ describe('InvoicesService', () => {
       invoicesRepository.findOne.mockResolvedValue(unpaid());
       txInvoiceRepo.findOne.mockResolvedValue(
         Object.assign(unpaid(), {
-          paidAt: new Date(),
+          paidAt: '2026-12-10',
           paymentAdvicePath: advice.publicId,
         }),
       );
@@ -327,7 +355,7 @@ describe('InvoicesService', () => {
     it('deletes the payment advice together with the invoice', async () => {
       invoicesRepository.findOne.mockResolvedValue(
         Object.assign(unpaid(), {
-          paidAt: new Date(),
+          paidAt: '2026-12-10',
           paymentAdvicePath: advice.publicId,
         }),
       );

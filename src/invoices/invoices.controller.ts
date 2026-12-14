@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
+  ApiBadRequestResponse,
   ApiBearerAuth,
   ApiBody,
   ApiConflictResponse,
@@ -36,6 +37,7 @@ import { InvoicesService } from './invoices.service';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { QueryInvoicesDto } from './dto/query-invoices.dto';
 import { InvoiceResponseDto } from './dto/invoice-response.dto';
+import { MarkPaidDto } from './dto/mark-paid.dto';
 import {
   PAYMENT_ADVICE_FIELD,
   PAYMENT_ADVICE_MAX_BYTES,
@@ -94,13 +96,13 @@ export class InvoicesController {
   @HttpCode(HttpStatus.OK)
   @UseInterceptors(
     FileInterceptor(PAYMENT_ADVICE_FIELD, {
-      limits: { fileSize: PAYMENT_ADVICE_MAX_BYTES, files: 1, fields: 0 },
+      limits: { fileSize: PAYMENT_ADVICE_MAX_BYTES, files: 1, fields: 1 },
     }),
   )
   @ApiOperation({
     summary: 'Mark an invoice as paid',
     description:
-      'Records the current time as the payment date. Optionally attach the payment advice (PDF, JPEG, PNG or WebP, at most 10 MB) as multipart/form-data; it is stored as a private file.',
+      'Records the payment date (`paidAt`, `YYYY-MM-DD`; today when omitted, never in the future). Optionally attach the payment advice (PDF, JPEG, PNG or WebP, at most 10 MB) as multipart/form-data; it is stored as a private file.',
   })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
@@ -108,12 +110,14 @@ export class InvoicesController {
     schema: {
       type: 'object',
       properties: {
+        paidAt: { type: 'string', format: 'date', example: '2026-12-14' },
         [PAYMENT_ADVICE_FIELD]: { type: 'string', format: 'binary' },
       },
     },
   })
   @ApiOkResponse({ type: InvoiceResponseDto })
   @ApiNotFoundResponse()
+  @ApiBadRequestResponse({ description: 'Invalid or future payment date' })
   @ApiConflictResponse({ description: 'Invoice is already marked as paid' })
   @ApiPayloadTooLargeResponse({ description: 'File larger than 10 MB' })
   @ApiUnsupportedMediaTypeResponse({
@@ -123,9 +127,10 @@ export class InvoicesController {
   markPaid(
     @CurrentUser('id') userId: string,
     @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: MarkPaidDto,
     @UploadedFile() paymentAdvice?: UploadedFileData,
   ): Promise<InvoiceResponseDto> {
-    return this.invoicesService.markPaid(userId, id, paymentAdvice);
+    return this.invoicesService.markPaid(userId, id, dto.paidAt, paymentAdvice);
   }
 
   @Delete(':id/payment')

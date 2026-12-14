@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   InternalServerErrorException,
@@ -189,14 +190,17 @@ export class InvoicesService {
   }
 
   /**
-   * Marks the invoice as paid now, storing the optional payment advice (PDF,
-   * JPEG, PNG or WebP) as a private file. 409 if it is already paid.
+   * Marks the invoice as paid on `paidDate` (`YYYY-MM-DD`, default today),
+   * storing the optional payment advice (PDF, JPEG, PNG or WebP) as a private
+   * file. 400 for an invalid or future date, 409 if it is already paid.
    */
   async markPaid(
     userId: string,
     id: string,
+    paidDate?: string,
     paymentAdvice?: UploadedFileData,
   ): Promise<InvoiceResponseDto> {
+    const paidAt = this.resolvePaidDate(paidDate);
     const invoice = await this.findEntity(userId, id);
     if (invoice.paidAt) {
       throw new ConflictException('Invoice is already marked as paid');
@@ -227,7 +231,6 @@ export class InvoicesService {
       }
     }
 
-    const paidAt = new Date();
     // Conditional on the primary: a concurrent request may have won the race
     // (the check above read the replica).
     const { affected } = await this.invoicesRepository
@@ -289,6 +292,31 @@ export class InvoicesService {
     invoice.paidAt = null;
     invoice.paymentAdvicePath = null;
     return this.toResponse(invoice);
+  }
+
+  /**
+   * Validates a `YYYY-MM-DD` payment date, defaulting to today (UTC). Dates up
+   * to one day past today's UTC date are accepted: it may already be tomorrow
+   * in the user's time zone.
+   */
+  private resolvePaidDate(paidDate?: string): string {
+    const utcDate = (time: number) => new Date(time).toISOString().slice(0, 10);
+    if (!paidDate) return utcDate(Date.now());
+
+    const [year, month, day] = paidDate.split('-').map(Number);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (
+      date.getUTCFullYear() !== year ||
+      date.getUTCMonth() !== month - 1 ||
+      date.getUTCDate() !== day
+    ) {
+      throw new BadRequestException(`${paidDate} is not a valid date`);
+    }
+    // Both are `YYYY-MM-DD`, so they compare as strings.
+    if (paidDate > utcDate(Date.now() + 24 * 60 * 60 * 1000)) {
+      throw new BadRequestException('The payment date cannot be in the future');
+    }
+    return paidDate;
   }
 
   /** Deletes a Cloudinary file; a failure leaves an orphaned file and is only logged. */

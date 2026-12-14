@@ -98,9 +98,9 @@ export class Invoice {
   @Column({ type: 'varchar', length: 20, default: 'authenticated' })
   pdfDeliveryType: DeliveryType;
 
-  /** When the invoice was marked as paid; null while unpaid. */
-  @Column({ type: 'timestamptz', nullable: true })
-  paidAt: Date | null;
+  /** Date the invoice was paid, `YYYY-MM-DD`; null while unpaid. */
+  @Column({ type: 'date', nullable: true })
+  paidAt: string | null;
 
   /**
    * Cloudinary public_id of the payment advice uploaded when marking the
